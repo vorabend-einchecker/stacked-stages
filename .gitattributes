@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+sbin/stst text eol=lf
+*.sh      text eol=lf
+*.initd   text eol=lf
+*.rst     text eol=lf

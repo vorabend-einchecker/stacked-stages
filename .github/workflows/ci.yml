@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Werkzeuge installieren
+        run: sudo apt-get update && sudo apt-get install -y shellcheck devscripts
+      - name: shellcheck
+        run: shellcheck sbin/stst lib/stst/*.sh test/*.sh
+      - name: checkbashisms
+        run: checkbashisms -p -f sbin/stst lib/stst/*.sh test/*.sh
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [dash, "busybox ash"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shells installieren
+        run: sudo apt-get update && sudo apt-get install -y dash busybox
+      - name: Tests (${{ matrix.shell }})
+        env:
+          STST_SHELL: ${{ matrix.shell }}
+        run: sh test/run.sh
+
+  test-alpine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests in Alpine (busybox)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src alpine:latest \
+            sh -c 'STST_SHELL="busybox ash" sh test/run.sh'

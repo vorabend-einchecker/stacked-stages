@@ -1,0 +1,80 @@
+#!/bin/sh
+#
+# stst – Stacked Stages
+# Multicall-Frontend: stst, mount.stst, umount.stst, stst-init.
+# Das Verhalten richtet sich nach dem Namen, unter dem das Script
+# aufgerufen wird (argv[0]).
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+set -u
+
+ststProg=${0##*/}
+
+# Bibliotheksverzeichnis: explizit, neben dem Quellbaum oder installiert.
+if [ -z "${STST_LIBDIR:-}" ]; then
+	case $0 in
+	*/*) ststSelfDir=${0%/*} ;;
+	*) ststSelfDir=. ;;
+	esac
+	if [ -r "$ststSelfDir/../lib/stst/core.sh" ]; then
+		STST_LIBDIR=$ststSelfDir/../lib/stst
+	else
+		STST_LIBDIR=/usr/lib/stst
+	fi
+fi
+
+if [ ! -r "$STST_LIBDIR/core.sh" ]; then
+	printf '%s: Bibliothek nicht gefunden: %s/core.sh\n' \
+		"$ststProg" "$STST_LIBDIR" >&2
+	exit 1
+fi
+
+# shellcheck source=../lib/stst/core.sh
+. "$STST_LIBDIR/core.sh"
+
+cliUsage() {
+	cat <<EOF
+Aufruf: stst <kommando> [<stapel>]
+
+Kommandos (geplant, siehe doc/design.rst):
+  init, mount, umount, commit, checkpoint, discard, status,
+  maint, seal, validate, dump, gc
+
+  version    Version ausgeben
+  help       diese Hilfe
+EOF
+}
+
+cliMain() {
+	cliCmd=${1:-help}
+	[ $# -gt 0 ] && shift
+	case $cliCmd in
+	help | -h | --help)
+		cliUsage
+		;;
+	version | --version)
+		printf 'stst %s\n' "$STST_VERSION"
+		;;
+	init | mount | umount | commit | checkpoint | discard | status | \
+		maint | seal | validate | dump | gc)
+		coreDie "Kommando '$cliCmd' ist noch nicht implementiert"
+		;;
+	*)
+		cliUsage >&2
+		coreDie "unbekanntes Kommando: '$cliCmd'"
+		;;
+	esac
+}
+
+case $ststProg in
+stst)
+	cliMain "$@"
+	;;
+mount.stst | umount.stst | stst-init)
+	coreDie "Frontend '$ststProg' ist noch nicht implementiert"
+	;;
+*)
+	coreDie "unbekannter Aufrufname: '$ststProg'"
+	;;
+esac
