@@ -1,0 +1,1080 @@
+=========================
+TierFS – Designdokument
+=========================
+
+:Status: Entwurf
+:Datum: 2026-12-06
+:Projekt: tierfs
+
+.. contents:: Inhalt
+   :depth: 2
+
+.. sectnum::
+
+
+Zweck und Geltungsbereich
+=========================
+
+TierFS stellt Verzeichnisbäume – bis hin zur Dateisystemwurzel – als
+geschichtete Dateisysteme bereit, die gegen Stromausfälle gehärtet und
+trotzdem leicht zu warten sind. Das Grundprinzip:
+
+* Die untere Schicht ist eine unveränderliche **Generation**, der letzte
+  gewollte Zustand.
+* Darüber liegt eine **Arbeitsschicht** (Upper), in der im Betrieb alle
+  Änderungen landen.
+* Ein **Commit** überführt die gemergte Sicht atomar in eine neue
+  Generation. Ohne Commit fällt das System nach einem Neustart oder
+  Stromausfall auf die letzte Generation zurück.
+
+Ziele
+-----
+
+* Ein gemeinsames Werkzeug für alle bisherigen Einsatzfälle:
+  SquashFS-Teilbäume (``squash_kernel``, ``squash_portage``,
+  ``squash_home``), Overlay-RootFS (``init-overlay``) und
+  RO/RW-geschützte Mountpoints (``mnt.system.rw``).
+* Austauschbare Strategien für untere Schicht, Arbeitsschicht und
+  Generationszeiger über ein einfaches Plugin-System aus Shell-Funktionen.
+* Jeder Schritt ist atomar bzw. absturzsicher: Ein Stromausfall an
+  beliebiger Stelle hinterlässt immer eine bootfähige, konsistente
+  Generation.
+* Ein Wartungsmodus, der transaktional arbeitet: Wartung schreibt nie in
+  die gültige Generation.
+* Dieselbe Implementierung für Embedded (Alpine, busybox, RPi) und Server
+  (Gentoo, util-linux, xfs).
+* Deklarative Konfiguration über ``fstab`` bzw. die Kernel-Kommandozeile.
+
+Nicht-Ziele
+-----------
+
+* **Leistungs-Tiering** (heiße Blöcke auf schnellen Medien). Das gehört
+  auf die Blockebene unterhalb des Dateisystems (dm-cache, lvmcache,
+  dm-writecache) und ist zu TierFS orthogonal.
+* Migration einzelner Dateien nach Zugriffshäufigkeit.
+* Veränderung einer unteren Schicht, solange sie Teil eines gemounteten
+  Overlays ist. Das ist bei OverlayFS undefiniert und wird konstruktiv
+  ausgeschlossen.
+* systemd-Integration in der ersten Ausbaustufe. OpenRC ist das
+  Referenzsystem; die Architektur schließt systemd aber nicht aus.
+
+
+Herkunft und Vorbilder
+======================
+
+Plan 9
+------
+
+Der File-Server von Plan 9 (später Fossil auf Venti) kombinierte zwei
+Konzepte, die TierFS bewusst trennt:
+
+Cache-Hierarchie
+   RAM, Disk und WORM-Jukebox. Die Disk war ein blockweiser Cache vor dem
+   WORM; die Wahrheit lag unten. Für TierFS ist das ein Block-Layer-Thema
+   und außerhalb des Geltungsbereichs.
+
+Dump
+   Ein regelmäßiger, unveränderlicher Snapshot, read-only erreichbar unter
+   ``/n/dump/YYYY/MMDD``. Das ist das Vorbild für Generationen, Commit und
+   die Dump-Sicht in TierFS.
+
+Bestehende Scripte
+------------------
+
+``squash_portage``
+   Ursprüngliche Inspiration (Mathias Laurin, Weedy). SquashFS als Lower,
+   Overlay mit Upper in tmpfs, Commit beim Stop über ``mksquashfs`` aus
+   der gemergten Sicht.
+
+``squash_kernel``, ``squash_home``
+   Eigene Ableitungen für ``/usr/src`` bzw. generische Zielpfade. Zusätzlich
+   ``revert`` (verwerfen ohne Commit).
+
+``init-overlay``
+   ``init=``-Wrapper für Gentoo: Root per Bind als Lower, tmpfs als Upper,
+   ``pivot_root`` und ``exec chroot . /sbin/init``. Abschaltbar über
+   ``overlay=disable`` bzw. ``/overlay/disable`` (Wartungsmodus).
+
+``mnt.system.rw``
+   OpenRC-Service, der ausgewählte, per ``fstab`` read-only gemountete
+   Mountpoints zur Laufzeit rw bzw. wieder ro schaltet.
+
+Verwandte Ansätze
+-----------------
+
+* Alpine *diskless mode* mit ``lbu commit``: ebenfalls ein Commit-Modell,
+  aber auf Dateiliste/Archiv-Basis.
+* Alpine-Initramfs-Option ``overlaytmpfs`` (zu verifizieren): Root ro plus
+  tmpfs-Overlay, ohne Commit.
+* RAUC, SWUpdate: A/B-Update-Systeme mit Bootloader-Zeiger.
+* OpenWrt: SquashFS plus Overlay auf JFFS2/UBIFS bzw. F2FS.
+
+
+Begriffe
+========
+
+Tier
+   Ein von TierFS verwalteter Verzeichnisbaum an einem Mountpoint, z. B.
+   ``/``, ``/usr/src`` oder ``/var/lib/foo``. Ein Tier hat genau einen
+   Store, höchstens einen Upper und einen Modus.
+
+Store
+   Ablageort der Generationen eines Tiers: ein Verzeichnis, eine Partition
+   oder ein Block-Device. Der Store-Typ bestimmt, wie Generationen gebaut,
+   geklont und gemountet werden.
+
+Generation
+   Ein unveränderlicher Stand eines Tiers mit fortlaufender Nummer. Je nach
+   Store eine Image-Datei, ein Verzeichnisbaum oder (beim ``plain``-Store)
+   das Dateisystem selbst.
+
+Zeiger
+   Benannter, atomar umsetzbarer Verweis auf eine Generation: ``current``,
+   ``previous``, ``valid``, ``pending``.
+
+Upper
+   Die Arbeitsschicht über der Generation: flüchtig (tmpfs, zram) oder
+   persistent (Verzeichnis auf f2fs/ext4).
+
+Gemergte Sicht
+   Das, was am Mountpoint sichtbar ist: Generation plus Upper. Commits
+   lesen grundsätzlich die gemergte Sicht. Dadurch muss TierFS die
+   Whiteout- und Opaque-Semantik von OverlayFS nie selbst nachbilden.
+
+Modus
+   ``sealed``: Änderungen sind flüchtig, bis ein Commit erfolgt.
+   ``maint``: Änderungen sind sofort dauerhaft (Wartung).
+
+Commit
+   Erzeugt aus der gemergten Sicht eine neue Generation und setzt
+   ``current`` darauf.
+
+Seal
+   Abschluss einer Generation: ``sync``, Plausibilitätsprüfung,
+   Umbenennung vom Arbeitsnamen auf den endgültigen Namen.
+
+Discard
+   Verwerfen des Uppers ohne Commit (bisher ``revert``).
+
+Dump
+   Read-only-Einhängen älterer Generationen zur Diagnose, für ``diff`` und
+   Rollback.
+
+Stapel
+   Die Schichten eines Tiers von oben nach unten: Upper, null oder mehr
+   Zwischenschichten, Generation.
+
+Delta
+   Unveränderlicher Abzug eines Uppers im Overlay-Format, als Teil einer
+   Zwischenschicht.
+
+Checkpoint
+   Sichert den Upper als Delta in die Zwischenschicht darunter.
+
+Fold
+   Faltet Deltas in die Schicht darunter; in die Generation gefaltet ist
+   das ein Commit.
+
+
+Architektur
+===========
+
+Schichten
+---------
+
+::
+
+   Deklaration      fstab  |  Kernel-Kommandozeile  |  /etc/tierfs/<name>.conf
+                        \            |                     /
+   Frontends     mount.tierfs   tierfs-init   tierfs (CLI)   OpenRC-Service
+                        \            |              |          /
+   Kern                Zustandsautomat, Stapel, Transaktionen (core.sh)
+                        /            |              \
+   Plugins          store/*       upper/*          ptr/*        Hooks
+                  squashfs        none             symlink      preMount
+                  erofs           tmpfs            file         postMount
+                  writable        zram             ubootenv     preCommit
+                  plain           persist                       postCommit
+                                  delta (Zwischenschicht)       preCheckpoint
+
+* Die **Deklaration** beschreibt, *was* ein Tier ist.
+* Die **Frontends** sind dünne Einstiegspunkte. Alle sind dasselbe
+  Multicall-Script und verhalten sich nach ``argv[0]``.
+* Der **Kern** kennt nur Fähigkeiten und Plugin-Funktionen, keine
+  Dateisystemnamen.
+* **Plugins** implementieren je einen Vertrag. **Hooks** sind optionale
+  Shell-Funktionen pro Tier (z. B. ``emerge --sync`` vor dem Commit,
+  Bind-Mount für ``distfiles``).
+
+Modi
+----
+
+``sealed``
+   Standardbetrieb. Generation read-only, darüber ein Upper. Bei
+   flüchtigem Upper überleben Änderungen nur per Commit.
+
+``maint``
+   Wartungsbetrieb. Änderungen sind sofort dauerhaft, schreiben aber nie in
+   die gültige Generation:
+
+   * Bei *image*-Stores: Generation plus **persistenter** Upper. Der
+     Abschluss der Wartung ist ein Commit mit anschließendem Verwerfen des
+     persistenten Uppers. Direktes Schreiben in ein entpacktes Image ist
+     aus Platzgründen ausgeschlossen.
+   * Bei *writable*-Stores: Klon der aktuellen Generation nach
+     ``pending``, direkter rw-Mount ohne Overlay. Abschluss per Seal und
+     Umsetzen von ``current``.
+   * Beim ``plain``-Store: ``remount,rw`` (bisher ``mnt.system.rw`` bzw.
+     ``overlay=disable``).
+
+Der Modus lässt sich pro Tier setzen; für das Root-Tier über die
+Kernel-Kommandozeile.
+
+
+Mehrstufige Stapel
+==================
+
+Allgemein ist ein Tier ein Stapel von Schichten, von oben nach unten:
+
+* genau eine **Arbeitsschicht** (Upper),
+* beliebig viele **Zwischenschichten** aus Deltas, auch keine,
+* genau eine **Generation** des Stores.
+
+Der bisherige Fall ist ein Stapel der Tiefe zwei. Ein dreistufiger Stapel
+bildet die Plan-9-Hierarchie aus RAM, Disk und WORM nach:
+
+::
+
+   tmpfs           flüchtig, schnell        nimmt alle Schreibzugriffe auf
+     |  Checkpoint
+   delta/...       persistent (f2fs/ext4)   Änderungen seit der Generation
+     |  Fold
+   gen/N.sqfs      unveränderlich           letzter gefalteter Stand
+
+Übergänge
+---------
+
+Checkpoint
+   Sichert den Inhalt der Arbeitsschicht als Delta in die Zwischenschicht.
+   Die Kosten sind proportional zu den Änderungen seit dem Boot. Typische
+   Auslöser: Shutdown, Intervall, Füllstand des Uppers. Nach einem
+   Stromausfall gehen nur die Änderungen seit dem letzten Checkpoint
+   verloren.
+
+Fold
+   Faltet Deltas und Generation zu einer neuen Generation. Das ist ein
+   gewöhnlicher Commit aus der gemergten Sicht; danach sind die Deltas
+   überholt. Teuer und selten: Wartung, Zeitplan, Delta-Volumen.
+
+Für Embedded heißt das: Beim Shutdown läuft nur der billige Checkpoint,
+der teure Neubau des Images erfolgt geplant.
+
+Warum Deltas statt einer beschreibbaren Zwischenschicht
+-------------------------------------------------------
+
+Eine Zwischenschicht ist Lower des laufenden Overlays und darf nicht
+verändert werden, solange es gemountet ist. Deltas umgehen das: Ein Delta
+wird nur als *neues* ``lowerdir`` beim *nächsten* Mount aktiv. Das Delta
+der laufenden Sitzung ist nicht Teil des laufenden Mounts.
+
+Session-Delta
+-------------
+
+* Ein Checkpoint kopiert den Upper roh, also im Overlay-Format mit
+  Whiteouts (Char-Device 0/0) und ``trusted.overlay.*``-xattrs:
+  ``rsync -aHAX --numeric-ids`` bzw. ``cp -a`` nach
+  ``delta/<basis>-<seq>.part``, dann ``sync``, ``rename``, ``sync``.
+  Das Delta-Dateisystem muss ``trusted``-xattrs unterstützen.
+* Der Upper wächst seit dem Boot nur. Jeder Checkpoint enthält daher alle
+  vorherigen derselben Sitzung und ersetzt sie: Nach dem ``rename`` des
+  neuen Deltas werden ältere Deltas derselben Sitzung entfernt. Die
+  Sitzungskennung (``/proc/sys/kernel/random/boot_id``) liegt in
+  ``delta/<basis>-<seq>.session`` *neben* dem Delta, nicht darin, weil
+  sie sonst in der gemergten Sicht auftauchen würde.
+* Beim Mount: ``lowerdir=delta/<neuestes>:…:delta/<ältestes>:gen/N``.
+  Es zählen nur Deltas, deren Basis die Generation ``current`` ist; andere
+  sind nach einem Fold überholt und werden von ``gc`` entfernt.
+* Konsistenz wie beim Commit: eingefrorener Upper bzw. Checkpoint nach
+  ``killprocs``; ohne das ist die Kopie unscharf.
+* Ein Checkpoint schafft Dauerhaftigkeit, keinen Platz: Der RAM des Uppers
+  wird erst beim nächsten Boot oder durch Rotation frei.
+* Überschreitet die Anzahl der Deltas ``fold.max``, wird ein Fold fällig.
+* ``redirect_dir=off,metacopy=off,index=off`` ist hier Pflicht, damit
+  Deltas von der Struktur der Schichten darunter unabhängig bleiben.
+
+Mehr als drei Stufen
+--------------------
+
+``stack=`` ist beliebig lang, z. B. tmpfs, Deltas auf schnellem Medium,
+Deltas auf langsamerem Medium, Generation. Für einen Fold von einer
+Delta-Schicht in eine tiefere Delta-Schicht muss TierFS die
+Whiteout-Semantik nicht selbst nachbilden:
+
+#. Privates Overlay mounten: ``lowerdir`` = Schichten unterhalb der
+   Ziel-Schicht, ``upperdir`` = neues, leeres Delta auf dem Zielmedium
+   (``.part``), ``workdir`` daneben.
+#. ``rsync -aHAX --numeric-ids --delete -x`` aus der gemergten Sicht aller
+   Schichten oberhalb in dieses Overlay. OverlayFS erzeugt dabei selbst
+   die nötigen Whiteouts und Opaque-Markierungen.
+#. Aushängen, ``workdir`` entfernen, ``sync``, ``rename``, ``sync``;
+   gefaltete Deltas der oberen Schicht werden überholt.
+
+Die Kosten sind ein ``stat`` über den ganzen Baum plus das Schreiben der
+Änderungen.
+
+Durchschreiben (experimentell)
+------------------------------
+
+Alternative mit verschachtelten Overlays: O1 = Generation plus
+persistenter Upper, O2 = O1 als Lower plus tmpfs. Ein Checkpoint
+synchronisiert die gemergte Sicht von O2 per rsync in O1. Formal ist das
+eine Änderung am Lower von O2 und damit undefiniert. Inhaltlich nähert
+sich O1 dabei nur der Sicht an, die O2 ohnehin zeigt; die gemergte Sicht
+ändert sich nicht. Das macht die Variante plausibel, aber nicht
+zugesichert. Nur als Option ``checkpoint.method=writethrough`` mit eigenen
+Tests, nicht als Default.
+
+
+Plugins
+=======
+
+Store-Plugins
+-------------
+
++------------+------------+----------------------------+---------------------------------+---------------------------------------+
+| Store      | Fähigkeit  | Generation                 | Modus ``sealed``                | Modus ``maint``                       |
++============+============+============================+=================================+=======================================+
+| squashfs   | image      | ``gen/NNNNN.sqfs``         | Image (loop, ro) + Upper        | Image + persistenter Upper            |
++------------+------------+----------------------------+---------------------------------+---------------------------------------+
+| erofs      | image      | ``gen/NNNNN.erofs``        | Image (loop, ro) + Upper        | Image + persistenter Upper            |
++------------+------------+----------------------------+---------------------------------+---------------------------------------+
+| writable   | writable   | ``gen/NNNNN/`` (Baum)      | Baum (bind, ro) + Upper         | Klon nach ``pending``, direkt rw      |
+|            | (+reflink) | auf f2fs, ext4, xfs        |                                 |                                       |
++------------+------------+----------------------------+---------------------------------+---------------------------------------+
+| plain      | plain      | keine; das FS selbst       | ro, optional + flüchtiger Upper | ``remount,rw``                        |
++------------+------------+----------------------------+---------------------------------+---------------------------------------+
+
+Generationen im ``writable``-Store werden geklont über:
+
+``reflink``
+   ``cp -a --reflink=always`` (xfs, btrfs). Eigene Inodes, geteilte Daten.
+   Bevorzugt, wo verfügbar.
+
+``hardlink``
+   ``rsync --link-dest`` (f2fs, ext4, xfs). Unveränderte Dateien teilen
+   den Inode. Beim Befüllen per rsync ist ``--inplace`` **verboten**.
+   Im direkten ``maint``-Modus müssen schreibende Werkzeuge das
+   Hardlink-Paar aufbrechen; ``>>`` tut das nicht. Daher ist ``hardlink``
+   im ``maint``-Modus nur mit Vorsicht zulässig (siehe offene Punkte).
+   Bekannte Einschränkung: Das Anlegen eines Hardlinks ändert ``nlink``
+   und ``ctime`` von Dateien einer Generation, die gerade Lower ist.
+   Inhalte und Namen bleiben unverändert; in der Praxis harmlos.
+
+``copy``
+   Vollständige Kopie. Rückfallebene.
+
+Upper-Plugins
+-------------
+
+``none``
+   Kein Overlay. Nur sinnvoll mit ``plain`` oder im ``maint``-Modus von
+   ``writable``.
+
+``tmpfs``
+   Flüchtig im RAM. Größe über ``upper.size``.
+
+``zram``
+   ext4 auf zram: flüchtig, komprimiert. Für knappes RAM.
+
+``persist``
+   Verzeichnis auf einem persistenten, beschreibbaren Dateisystem. Trägt
+   eine Markierung der Basis-Generation (siehe `Datenlayout im Store`_).
+
+Für jeden Upper gilt: ``workdir`` liegt im selben Dateisystem wie
+``upperdir``. OverlayFS wird mit ``redirect_dir=off,metacopy=off,index=off``
+gemountet, damit der Upper von der konkreten Lower-Struktur unabhängig
+bleibt.
+
+Zeiger-Plugins
+--------------
+
+``symlink`` (Default)
+   Symlinks im Store, umgesetzt per ``ln -s`` auf temporären Namen und
+   ``mv -T`` (``rename``).
+
+``file``
+   Textdatei mit der Generationsnummer, geschrieben als temporäre Datei
+   plus ``rename``. Für Dateisysteme ohne Symlinks.
+
+``ubootenv``
+   Zeiger in der redundanten U-Boot-Umgebung. Für Image-Roots mit
+   Bootloader-Fallback (spätere Ausbaustufe).
+
+Plugin-Vertrag
+--------------
+
+Plugins sind Shell-Dateien unter ``lib/tierfs/<art>/<name>.sh``. Der Kern
+ruft Operationen über einen Dispatcher auf, z. B.
+``storeCall genBuild …``, der ``store_<name>_genBuild`` aufruft. Alle
+Funktionen liefern 0 bei Erfolg, sonst einen Fehlercode, und schreiben
+nichts auf stdout außer dokumentierten Rückgabewerten.
+
+Store:
+
+``caps``
+   Gibt die Fähigkeiten aus: ``image``, ``writable``, ``plain``, optional
+   ``reflink``, ``hardlink``.
+
+``genList``
+   Listet die vorhandenen, versiegelten Generationen.
+
+``genMount <gen> <ziel> ro|rw``
+   Mountet eine Generation.
+
+``genBuild <sicht> <gen>``
+   Baut aus der gemergten Sicht eine neue Generation unter Arbeitsnamen
+   (``*.part``).
+
+``genClone <gen> <neu>``
+   Klont eine Generation (nur ``writable``).
+
+``genSeal <gen>``
+   ``sync``, Prüfung, Umbenennung auf den endgültigen Namen, ``sync``.
+
+``genRemove <gen>``
+   Entfernt eine Generation (nur durch ``gc``).
+
+Upper:
+
+``mount <basis> volatile|persistent``
+   Stellt ``upper`` und ``work`` bereit.
+
+``base <basis>``
+   Liest bzw. setzt die Markierung der Basis-Generation.
+
+``discard <basis>``
+   Verwirft den Inhalt.
+
+``freeze`` und ``rotate``
+   Für den späteren unterbrechungsfreien Commit (siehe
+   `Konsistenz beim Commit`_).
+
+Zwischenschicht (Delta):
+
+``deltaList <schicht> <basis>``
+   Listet die gültigen Deltas zur Basis-Generation, neuestes zuerst.
+
+``checkpoint <upper> <schicht> <basis>``
+   Legt ein neues Session-Delta an und entfernt ältere derselben Sitzung.
+
+``fold <von> <nach>``
+   Faltet Deltas in eine tiefere Delta-Schicht (siehe
+   `Mehr als drei Stufen`_).
+
+Zeiger:
+
+``get <store> <name>``
+   Gibt die Generation aus, auf die der Zeiger verweist.
+
+``set <store> <name> <gen>``
+   Setzt den Zeiger atomar und mit ``sync``.
+
+
+Datenlayout im Store
+====================
+
+::
+
+   <store>/
+       gen/
+           00042.sqfs            versiegelte Generation (image)
+           00043.sqfs
+           00044.sqfs.part       Arbeitsname, wird bei gc entfernt
+           00045/                versiegelte Generation (writable)
+       current  -> gen/00043.sqfs
+       previous -> gen/00042.sqfs
+       valid    -> gen/00043.sqfs
+       pending  -> gen/00045.part (nur writable, maint)
+       upper/                    nur bei upper=persist
+           upper/
+           work/
+           base                  Generationsnummer, auf die sich der Upper bezieht
+       trial                     Zähler für Probestarts (Root, writable)
+       delta/                    nur bei Stapeln mit Zwischenschicht
+           00043-0007/           Delta 7 auf Basis-Generation 43
+           00043-0007.session    Sitzungskennung dieses Deltas
+           00043-0008.part/      Arbeitsname, wird bei gc entfernt
+
+* Generationsnummern sind fünfstellig, dezimal und monoton (``max + 1``).
+* Generationen mit ``.part`` gelten nie als gültig.
+* ``gc`` behält ``keep`` Generationen und entfernt nie Ziele von
+  ``current``, ``previous``, ``valid`` oder ``pending``.
+
+
+Transaktionen
+=============
+
+Commit
+------
+
+#. Konsistenz herstellen (siehe `Konsistenz beim Commit`_).
+#. Hook ``preCommit``.
+#. Neue Generationsnummer ``N`` bestimmen.
+#. ``genBuild`` nach ``gen/N.part`` aus der gemergten Sicht.
+   Bei ``writable``: zuerst ``genClone current N.part``, dann ``rsync
+   -aHAX --numeric-ids --delete -x`` aus der gemergten Sicht.
+#. ``genSeal N``: ``sync``, Prüfung (``unsquashfs -s``, Test-Mount),
+   ``rename`` auf ``gen/N``, ``sync``.
+#. ``previous`` auf das bisherige ``current`` setzen.
+#. ``current`` auf ``N`` setzen.
+#. Upper verwerfen. Bei ``persist`` genügt es, dass ``base`` nicht mehr zu
+   ``current`` passt; das Leeren erfolgt sofort oder spätestens beim
+   nächsten Start.
+#. Hook ``postCommit``, ``gc``.
+
+Absturzanalyse
+--------------
+
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| Absturz während/nach Schritt      | Zustand im Store                    | Verhalten beim nächsten Start                       |
++===================================+=====================================+=====================================================+
+| ``genBuild``                      | ``N.part`` unvollständig            | ``current`` unverändert; ``N.part`` wird von ``gc`` |
+|                                   |                                     | entfernt; flüchtige Änderungen sind verloren        |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| ``genSeal``, vor ``rename``       | ``N.part`` vollständig              | wie oben                                            |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| nach ``rename``, vor Zeigern      | ``gen/N`` ohne Zeiger               | ``current`` alt; ``N`` verwaist, ``status`` meldet  |
+|                                   |                                     | sie, ``gc`` entfernt sie gemäß ``keep``             |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| zwischen ``previous`` und         | ``previous`` = ``current`` = alt    | alte Generation; harmlos                            |
+| ``current``                       |                                     |                                                     |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| nach ``current``, vor Verwerfen   | ``current`` = ``N``, persistenter   | ``base`` ≠ ``current`` → Upper wird verworfen;      |
+| des Uppers                        | Upper mit ``base`` = alt            | sein Inhalt steckt bereits in ``N``                 |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| vor Commit, persistenter Upper    | ``base`` = ``current``              | Upper wird weiterverwendet, nichts geht verloren    |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+
+Checkpoint
+----------
+
+#. Konsistenz herstellen.
+#. Hook ``preCheckpoint``.
+#. Upper roh nach ``delta/<basis>-<seq>.part`` kopieren, ``sync``.
+#. Sitzungskennung nach ``delta/<basis>-<seq>.session`` schreiben.
+#. ``rename`` auf ``delta/<basis>-<seq>``, ``sync``.
+#. Ältere Deltas derselben Sitzung entfernen.
+
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| Absturz während/nach Schritt      | Zustand                             | Verhalten beim nächsten Start                       |
++===================================+=====================================+=====================================================+
+| Kopieren                          | ``.part`` unvollständig             | ignoriert, ``gc`` entfernt es; es gilt der vorige   |
+|                                   |                                     | Checkpoint                                          |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| nach ``.session``, vor ``rename`` | ``.session`` ohne Delta             | ignoriert, ``gc`` entfernt es                       |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+| nach ``rename``, vor Entfernen    | zwei Deltas derselben Sitzung       | beide werden gestapelt, das neuere oben; redundant, |
+|                                   |                                     | aber korrekt                                        |
++-----------------------------------+-------------------------------------+-----------------------------------------------------+
+
+Fold
+----
+
+Ein Fold in die Generation ist ein Commit, dessen gemergte Sicht die
+Deltas einschließt. Nach dem Umsetzen von ``current`` passen die Deltas
+nicht mehr zur Basis und werden ignoriert; ``gc`` entfernt sie. Ein
+Absturz vor dem Umsetzen lässt Generation und Deltas unverändert gültig.
+
+Wartung bei ``writable``-Stores
+-------------------------------
+
+#. ``genClone current N.part``; ``pending`` auf ``N.part`` setzen.
+#. ``N.part`` direkt rw am Mountpoint mounten.
+#. Wartungsarbeiten.
+#. ``tierfs seal``: ``genSeal N``, ``previous`` und ``current`` umsetzen,
+   ``pending`` entfernen.
+
+Ein Absturz während der Wartung lässt ``current`` unberührt. Beim nächsten
+Start im Modus ``sealed`` läuft die alte Generation; ``pending`` bleibt
+zum Fortsetzen (``maint``) oder Verwerfen (``discard``) erhalten.
+
+Boot-Validierung und Fallback
+-----------------------------
+
+* Schlägt ``genMount current`` fehl, versucht der Kern ``valid``, dann
+  ``previous`` und protokolliert den Rückfall.
+* ``tierfs validate`` setzt ``valid`` auf ``current``. Es läuft spät im
+  Boot (eigener OpenRC-Service im Default-Runlevel) oder manuell.
+* Root mit ``writable``-Store: ``tierfs-init`` zählt ``trial`` hoch,
+  solange ``current`` ≠ ``valid``. Überschreitet der Zähler die Grenze,
+  bootet ``valid``. ``validate`` setzt den Zähler zurück.
+* Root mit ``image``-Store: Fallback braucht den Bootloader
+  (``ubootenv``) oder das Initramfs; spätere Ausbaustufe.
+
+
+Konsistenz beim Commit
+======================
+
+Ein Commit muss eine Sicht lesen, in die nicht gleichzeitig geschrieben
+wird. Stufen:
+
+Prüfen und verweigern
+   Wie bisher: ``fuser -m``; ist der Baum belegt, wird der Commit
+   verweigert und protokolliert.
+
+Shutdown nach ``killprocs``
+   Im OpenRC-Shutdown-Runlevel läuft der Commit nach ``killprocs`` und vor
+   ``mount-ro`` (Reihenfolge zu verifizieren). Danach gibt es keine
+   Schreiber mehr. Für das Root-Tier ist das der Regelfall.
+
+Eingefrorener Upper (spätere Ausbaustufe)
+   ``mount -o remount,ro`` des Overlays, danach Commit aus der nun
+   konsistenten Sicht. Scheitert mit ``EBUSY``, solange Dateien zum
+   Schreiben offen sind; Hooks können Dienste zum Neu-Öffnen bewegen.
+
+Rotation ohne Unterbrechung (spätere Ausbaustufe)
+   Upper einfrieren, neues Overlay mit ``lowerdir=U1:gen`` und frischem
+   ``U2`` über den alten Mount stapeln, alten Mount mit ``umount -l``
+   lösen, Commit im Hintergrund in einem privaten Mount-Namespace. Nicht
+   für ``/`` anwendbar.
+
+Auslöser für Commits:
+
+* ``manual``: ``tierfs commit <tier>``
+* ``shutdown``: beim Herunterfahren, unterdrückbar über Signaldatei
+* ``idle``: nach Ruhephase (z. B. AutoFS-Expire), spätere Ausbaustufe
+* Füllstand des flüchtigen Uppers, spätere Ausbaustufe
+
+
+Konfiguration
+=============
+
+fstab
+-----
+
+::
+
+   # <store>          <mountpoint>     <type>  <options>                                       <dump> <pass>
+   /store/usr-src     /usr/src         tierfs  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown,keep=2   0 0
+   /store/var-lib     /var/lib         tierfs  name=var-lib,store=writable,upper=tmpfs,commit=manual,keep=3       0 0
+   /dev/mmcblk0p3     /opt/data        tierfs  name=data,store=plain,upper=none,mode=sealed                       0 0
+   /store/etc-app     /etc/app         tierfs  name=app,stack=tmpfs:delta:squashfs,checkpoint=shutdown,fold.max=8   0 0
+
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| Option         | Werte                                      | Default        | Bedeutung                                    |
++================+============================================+================+==============================================+
+| ``name``       | Bezeichner                                 | aus Mountpoint | Name des Tiers; Quelle im ``mountinfo``,     |
+|                |                                            |                | Name der Konfigurationsdatei                 |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``store``      | ``squashfs``, ``erofs``, ``writable``,     | –              | Store-Plugin                                 |
+|                | ``plain``                                  |                |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``upper``      | ``none``, ``tmpfs``, ``zram``,             | ``tmpfs``      | Upper-Plugin                                 |
+|                | ``persist[:pfad]``                         |                |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``upper.size`` | Größe                                      | tmpfs-Default  | Größe des flüchtigen Uppers                  |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``mode``       | ``sealed``, ``maint``                      | ``sealed``     | Betriebsmodus                                |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``commit``     | ``none``, ``manual``, ``shutdown``,        | ``manual``     | Auslöser für Commits                         |
+|                | ``idle``                                   |                |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``keep``       | Anzahl                                     | ``2``          | Aufzubewahrende Generationen für ``gc``      |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``clone``      | ``auto``, ``reflink``, ``hardlink``,       | ``auto``       | Klonverfahren für ``writable``               |
+|                | ``copy``                                   |                |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``ptr``        | ``symlink``, ``file``, ``ubootenv``        | ``symlink``    | Zeiger-Plugin                                |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``ovl.*``      | OverlayFS-Optionen                         | –              | Durchreichen an OverlayFS, z. B.             |
+|                |                                            |                | ``ovl.xino=off``                             |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``stack``      | Schichten von oben nach unten, getrennt    | aus ``upper``  | Mehrstufiger Stapel, z. B.                   |
+|                | durch ``:``                                | und ``store``  | ``tmpfs:delta:squashfs``; ersetzt ``upper``  |
+|                |                                            |                | und ``store``                                |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``checkpoint`` | ``none``, ``manual``, ``shutdown``,        | ``shutdown``   | Auslöser für Checkpoints                     |
+|                | ``interval``, ``fill``                     |                | (nur mit Zwischenschicht)                    |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``fold.max``   | Anzahl                                     | ``8``          | Fold wird fällig ab dieser Anzahl Deltas     |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+
+Optionen, die Leerzeichen oder Kommas brauchen (z. B. ``mksquashfs``-
+Parameter), sowie Hooks stehen nicht in der ``fstab``, sondern in
+``/etc/tierfs/<name>.conf``. Diese Datei ist ein POSIX-sh-Fragment mit
+Variablen und optionalen Hook-Funktionen.
+
+Kernel-Kommandozeile (Root-Tier)
+--------------------------------
+
+::
+
+   root=/dev/mmcblk0p2 ro init=/sbin/tierfs-init tierfs.root=store=plain,upper=tmpfs
+   root=/dev/mmcblk0p2 ro init=/.tierfs/init tierfs.root=stack=tmpfs:delta:squashfs tierfs.init=/sbin/init
+
+* ``tierfs.root=`` verwendet dieselbe Optionssyntax wie die ``fstab``.
+* ``tierfs.mode=maint`` ist die Kurzform für den Wartungsstart.
+* ``tierfs.init=`` (Alias ``originit=``) bestimmt das ursprüngliche Init.
+* ``tierfs=off`` schaltet TierFS ab; ``overlay=disable`` ist ein Alias
+  (Kompatibilität mit ``init-overlay``).
+* ``tierfs.onerror=ro|init|shell|panic`` bestimmt die Fehlerpolitik.
+* Bei Root aus einer ``writable``- oder ``plain``-Generation kann
+  ``/etc/tierfs/root.conf`` aus der Generation selbst gelesen werden,
+  bevor das Overlay entsteht. Die Konfiguration ist damit versioniert.
+
+Signaldateien
+-------------
+
+``/run/tierfs/<name>/nocommit``
+   Unterdrückt den nächsten automatischen Commit (flüchtig).
+
+``<store>/nocommit``
+   Unterdrückt automatische Commits dauerhaft.
+
+``<store>/commit-requested``
+   Fordert beim nächsten Shutdown einen Commit an, auch bei
+   ``commit=manual``.
+
+
+Frontends
+=========
+
+``tierfs`` (CLI)
+----------------
+
++------------------------------+------------------------------------------------------+-------------------------------+
+| Kommando                     | Wirkung                                              | Bisher                        |
++==============================+======================================================+===============================+
+| ``init <tier>``              | erste Generation aus dem vorhandenen Baum erzeugen   | ``makeImage``                 |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``mount <tier>``             | Tier gemäß Modus mounten                             | ``start``                     |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``umount <tier>``            | Tier aushängen, ggf. mit Commit gemäß ``commit=``    | ``stop``                      |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``commit <tier>``            | Commit ausführen                                     | ``squash``                    |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``checkpoint <tier>``        | Upper als Session-Delta sichern                      | –                             |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``discard <tier>``           | Upper bzw. ``pending`` verwerfen                     | ``revert``                    |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``status [<tier>]``          | Modus, Generationen, Zeiger, ungesicherte Änderungen | ``hasChanges``, ``show``      |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``maint <tier>``             | in den Wartungsmodus wechseln (Teilbäume)            | ``mnt.system.rw start``       |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``seal <tier>``              | Wartung abschließen                                  | ``mnt.system.rw stop``        |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``validate <tier>``          | ``valid`` auf ``current`` setzen                     | –                             |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``dump <tier> [<gen>]``      | Generationen auflisten bzw. read-only einhängen      | –                             |
++------------------------------+------------------------------------------------------+-------------------------------+
+| ``gc <tier>``                | Generationen und ``.part``-Reste aufräumen           | –                             |
++------------------------------+------------------------------------------------------+-------------------------------+
+
+``mount.tierfs`` und ``umount.tierfs``
+--------------------------------------
+
+Helper für ``mount(8)``. Die Quelle des Overlays wird als
+``tierfs:<name>@<gen>`` gesetzt; damit ist jeder Mount in
+``/proc/self/mountinfo`` selbstbeschreibend, ohne zusätzliche Zustandsdatei.
+Mit util-linux kann ``uhelper=tierfs`` dafür sorgen, dass ``umount``
+den Helper aufruft. Das ist Komfort, nicht Basis: busybox unterstützt es
+nicht. Ohne Helper-Unterstützung werden die Zeilen mit ``noauto``
+versehen und vom OpenRC-Service gemountet.
+
+OpenRC-Services
+---------------
+
+``tierfs``
+   Boot-Runlevel, ``need localmount``. Mountet ``tierfs``-Zeilen der
+   ``fstab`` in Reihenfolge, beim Stop Commit gemäß ``commit=`` in
+   umgekehrter Reihenfolge.
+
+``tierfs-shutdown``
+   Shutdown-Runlevel, nach ``killprocs``, vor ``mount-ro``. Commit für
+   Tiers, die beim Stop von ``tierfs`` belegt waren, insbesondere ``/``.
+
+``tierfs-validate``
+   Default-Runlevel, spät. Setzt ``valid`` für alle Tiers.
+
+``tierfs-init``
+   ``init=``-Wrapper für das Root-Tier (siehe unten).
+
+
+Root-Tier und Bootkette
+=======================
+
+Grundprinzip
+------------
+
+``tierfs-init`` ist eine Stufe **nach** dem Root-Mount und arbeitet
+unabhängig davon, wer das Root gemountet hat:
+
+Ohne Initramfs
+   Der Kernel mountet ``root=`` und startet das Programm aus ``init=``.
+
+Mit Initramfs
+   Das Initramfs mountet das Root, wechselt per ``switch_root`` und
+   startet das Programm aus ``init=`` (dracut, initramfs-tools, Alpine
+   ``mkinitfs``) bzw. ``real_init=`` (genkernel).
+
+In beiden Fällen läuft ``tierfs-init`` als PID 1 mit einem echten
+Dateisystem als Wurzel. ``pivot_root`` ist damit zulässig, und der Ablauf
+ist identisch. TierFS lässt sich so jedem System hinzufügen, ohne ein
+vorhandenes Initramfs zu verändern.
+
+Ablauf
+------
+
+#. ``/proc`` mounten, falls nötig, und ``/proc/cmdline`` auswerten.
+   Parameter mit Punkt (``tierfs.*``) reicht der Kernel nicht als
+   Umgebung an ``init`` weiter (zu verifizieren); ``tierfs-init`` liest
+   daher grundsätzlich ``/proc/cmdline``.
+#. Läuft ``tierfs-init`` nicht als PID 1: Abbruch.
+#. Bei ``tierfs=off`` oder ``tierfs.mode=maint`` mit ``plain``-Store:
+   sofort das ursprüngliche Init starten (siehe unten).
+#. Generation bereitstellen; beim ``plain``-Store die Wurzel per Bind,
+   anschließend ``remount,bind,ro`` (in ``init-overlay`` fehlte das,
+   ``robase`` war beschreibbar sichtbar).
+#. Zwischenschichten und Upper bereitstellen, Overlay mit Quelle
+   ``tierfs:root@<gen>`` mounten.
+#. Vorhandene Mounts (``/dev``, ``/proc`` …) verschieben; Store,
+   Generation, Zwischenschichten und Upper unter ``/.tierfs/`` der neuen
+   Wurzel erreichbar machen.
+#. ``pivot_root . .tierfs/pivot`` und ``exec chroot . <init> <argumente>``.
+
+Verkettung zum ursprünglichen Init
+----------------------------------
+
+* ``tierfs.init=<pfad>`` bestimmt das Init, das nach dem Aufbau in der
+  neuen Wurzel gestartet wird. ``originit=<pfad>`` wird als Alias
+  akzeptiert.
+* Ohne Angabe gilt die Suchreihenfolge des Kernels: ``/sbin/init``,
+  ``/etc/init``, ``/bin/init``, ``/bin/sh``.
+* Die eigenen Argumente von ``tierfs-init`` (z. B. ``single`` oder alles
+  nach ``--`` auf der Kernel-Kommandozeile) werden unverändert
+  weitergereicht.
+* Fehlerpolitik ``tierfs.onerror=``:
+
+  ``ro`` (Default)
+     Ursprüngliches Init auf der unveränderten Wurzel, read-only.
+  ``init``
+     Ursprüngliches Init auf der unveränderten Wurzel, wie gemountet.
+  ``shell``
+     Notfall-Shell.
+  ``panic``
+     ``tierfs-init`` beendet sich; der Kernel reagiert mit Panic bzw.
+     Neustart gemäß ``panic=``.
+
+* ``overlay=disable`` und ``/overlay/disable`` bleiben als Aliase für
+  ``tierfs=off`` erhalten (Kompatibilität mit ``init-overlay``).
+
+Wurzel-Varianten
+----------------
+
+``plain``-Store (erste Ausbaustufe)
+   Die Root-Partition ist ein gewöhnliches RootFS,
+   ``init=/sbin/tierfs-init`` liegt darin selbst. Kein Bootstrap nötig.
+
+Store-Partition als Wurzel
+   ``root=`` zeigt auf die Store-Partition. Auf deren Wurzel liegt ein
+   kleines Bootstrap ``/.tierfs/`` mit statischer busybox, Bibliothek und
+   ``init`` (``#!/.tierfs/busybox sh``); die Generationen liegen unter
+   ``/gen/``. Damit funktionieren **alle** Store-Typen ohne
+   Initramfs-Integration, auch Image-Roots: Die SquashFS- oder
+   EROFS-Generation wird als Loop-Datei von der Store-Partition
+   gemountet. Nach ``pivot_root`` bleibt die Store-Partition unter
+   ``/.tierfs/store`` eingehängt, genau dort, wo Commit und Checkpoint sie
+   brauchen. Benötigte Module (``loop``, ``squashfs``, ``overlay``) sind
+   eingebaut oder werden per ``insmod`` aus ``/.tierfs/modules/<kver>/``
+   geladen, wie ``insmodule`` in ``init-overlay``.
+
+A/B-Partitionen (Alternative für den RPi)
+   Zeiger ist ``root=`` in ``cmdline.txt``, Fallback über den
+   ``tryboot``-Mechanismus der Firmware (zu verifizieren).
+
+Initramfs-Hook-Modus
+--------------------
+
+Der Kern stellt den Aufbau als Funktion bereit:
+``rootAssemble <alte-wurzel> <neue-wurzel>``. Sie kennt weder
+``pivot_root`` noch ``switch_root``. Darauf setzen zwei Frontends auf:
+
+Wrapper
+   ``rootAssemble`` mit der aktuellen Wurzel, danach ``pivot_root`` und
+   ``exec chroot`` zum ursprünglichen Init (siehe oben).
+
+Initramfs-Hook
+   Läuft im Initramfs, nachdem das Root gemountet ist und bevor das
+   Initramfs ``switch_root`` ausführt: initramfs-tools ``init-bottom``
+   (``${rootmnt}``), dracut ``pre-pivot`` (``$NEWROOT``), Alpine
+   ``mkinitfs`` über eigenes ``init`` bzw. Patch (zu klären). Der Hook
+   verschiebt das gemountete Root in einen Staging-Pfad, ruft
+   ``rootAssemble`` auf und verschiebt das Ergebnis per ``mount --move``
+   zurück an den Root-Pfad des Initramfs. Das Initramfs fährt danach
+   unverändert fort und startet das Init aus seinem ``init=``;
+   ``tierfs.init`` ist in diesem Modus überflüssig.
+
+Der Hook-Modus ist nötig, wenn das Root selbst nur über das Initramfs
+erreichbar ist (Verschlüsselung, LVM, Netzwerk), oder wenn man die
+Integration ins Initramfs bevorzugt. Die Bibliothek ist dafür
+busybox-ash-kompatibel und wird ins Initramfs übernommen.
+
+
+Implementierung
+===============
+
+Repository-Struktur
+-------------------
+
+::
+
+   tierfs/
+       doc/
+           design.rst
+       lib/tierfs/
+           core.sh               Zustandsautomat, Transaktionen, Dispatcher
+           config.sh             fstab-, cmdline- und conf-Auswertung
+           store/squashfs.sh
+           store/erofs.sh
+           store/writable.sh
+           store/plain.sh
+           upper/none.sh
+           upper/tmpfs.sh
+           upper/zram.sh
+           upper/persist.sh
+           ptr/symlink.sh
+           ptr/file.sh
+           delta.sh              Zwischenschichten: Checkpoint, Fold
+       boot/
+           initramfs-tools/      init-bottom-Hook
+           dracut/               pre-pivot-Modul
+           bootstrap/            Inhalt von /.tierfs/ für Store-Partitionen
+       sbin/
+           tierfs                Multicall: tierfs, mount.tierfs, umount.tierfs, tierfs-init
+       openrc/
+           tierfs.initd
+           tierfs-shutdown.initd
+           tierfs-validate.initd
+       examples/
+           kernel-src.conf
+           portage.conf
+       test/
+
+Konventionen
+------------
+
+* POSIX-sh, lauffähig unter busybox ash und dash. Keine Arrays, kein
+  ``source``, kein ``==``, kein ``${var//…}``, keine ``[[ ]]``.
+* Funktionen in camelCase wie in den bestehenden Scripten. Plugin-
+  Funktionen tragen Art und Plugin als Präfix, mit Unterstrich als
+  Namensraum-Trenner: ``store_squashfs_genBuild``.
+* Variablen der Konfiguration in Großbuchstaben mit Präfix ``TIERFS_``;
+  interne Variablen in camelCase, in Funktionen mit Plugin-Präfix, da
+  POSIX-sh kein ``local`` garantiert (busybox und dash unterstützen es;
+  Entscheidung siehe offene Punkte).
+* Jeder Schritt, der Zustand im Store ändert, endet mit ``sync``.
+* Zeiger und Namen werden ausschließlich per ``rename`` umgesetzt; nie
+  ``ln -f`` oder ``unlink`` plus ``link``.
+* ``mksquashfs`` immer mit ``-noappend``.
+
+Teststrategie
+-------------
+
+* Unit-Ebene: Plugins gegen Loop-Images und tmpfs-Stores.
+* Fehlerinjektion: Umgebungsvariable ``TIERFS_FAULT=<schritt>`` bricht an
+  benannten Stellen der Transaktion hart ab. Jede Zeile der
+  Absturzanalyse wird so als Testfall abgebildet.
+* Simulierter Stromausfall in QEMU: ``echo b > /proc/sysrq-trigger``
+  startet sofort neu, ohne ``sync``.
+* Reale Tests auf dem RPi mit Stromtrennung.
+
+
+Ausbaustufen
+============
+
+Fundament
+---------
+
+* ``core.sh``, Dispatcher, Konfiguration aus ``/etc/tierfs/<name>.conf``.
+* Store ``squashfs`` mit Generationen, Zeiger ``symlink``, Upper
+  ``tmpfs`` und ``none``.
+* CLI und OpenRC-Service ``tierfs``.
+* Erster Anwender: ``squash_kernel`` als ``/etc/tierfs/kernel-src.conf``.
+* Fehlerinjektion und Absturztests für den Commit.
+
+Root (RPi, Alpine)
+------------------
+
+Wird parallel zum Fundament begonnen, nutzt dieselbe Bibliothek.
+
+* Store ``plain`` (ersetzt ``mnt.system.rw`` und das Verhalten von
+  ``init-overlay``).
+* ``tierfs-init`` als Stufe nach dem Root-Mount mit Modi ``sealed`` und
+  ``maint``, Verkettung zum ursprünglichen Init (``tierfs.init``,
+  ``originit``) und Fehlerpolitik. Läuft mit und ohne Initramfs.
+* Root zunächst ohne Commit: flüchtig, Wartung per ``tierfs.mode=maint``.
+
+Generationen für beschreibbare Stores
+-------------------------------------
+
+* Store ``writable`` mit ``reflink``, ``hardlink``, ``copy``.
+* Wartung über ``pending`` und ``seal``.
+* Root-Commit beim Shutdown (``tierfs-shutdown``), Bootstrap
+  ``/.tierfs/``, Probestart-Zähler, ``tierfs-validate``.
+
+Mehrstufige Stapel
+------------------
+
+* ``stack=``, Zwischenschicht ``delta``, Session-Delta, Checkpoint beim
+  Shutdown, Fold in die Generation.
+* Root mit Store-Partition als Wurzel und Bootstrap ``/.tierfs/``,
+  auch für Image-Roots ohne Initramfs.
+
+Integration
+-----------
+
+* ``mount.tierfs``, ``fstab``-Auswertung, ``uhelper``.
+* Upper ``persist`` und ``zram``, Store ``erofs``.
+* Initramfs-Hook-Modus (initramfs-tools, dracut, Alpine).
+* Fold zwischen Delta-Schichten (Stapel mit mehr als drei Stufen).
+
+Online-Betrieb
+--------------
+
+* Eingefrorener Upper, Rotation ohne Unterbrechung.
+* Experimentelle Variante ``checkpoint.method=writethrough``.
+* Auslöser ``idle`` (AutoFS-Expire) und Füllstand.
+* Delta-Layer mit periodischer Kompaktierung, dm-verity, Zeiger
+  ``ubootenv``.
+
+
+Offene Punkte und zu verifizierende Annahmen
+============================================
+
+* Ruft busybox ``mount`` Helper der Form ``mount.<typ>`` auf? Davon hängt
+  ab, ob ``noauto`` plus Service der Regelfall wird.
+* Reicht das Alpine-Initramfs ``init=`` an das gemountete Root weiter?
+  Wie verhält sich ``overlaytmpfs`` dazu?
+* Reihenfolge ``killprocs`` und ``mount-ro`` im OpenRC-Shutdown-Runlevel
+  auf Alpine und Gentoo.
+* ``mv -T`` und ``sync <datei>`` in der eingesetzten busybox-Version.
+* Verwendung von ``local`` in Shell-Funktionen (praktisch überall
+  vorhanden, aber nicht POSIX).
+* ``hardlink``-Klone im direkten ``maint``-Modus: zulassen mit Warnung,
+  oder dort immer ``copy`` bzw. Overlay mit persistentem Upper erzwingen?
+* Root-Generationen auf dem RPi: Bootstrap-Verzeichnis auf einer
+  Partition oder A/B-Partitionen mit ``tryboot``?
+* Umgang mit ``fuser``-Belegung beim Shutdown-Commit von Teilbäumen:
+  verschieben auf ``tierfs-shutdown`` oder verwerfen mit Protokoll?
+* Werden Kernel-Parameter mit Punkt (``tierfs.*``) wirklich nicht als
+  Umgebungsvariablen an ``init`` übergeben? Unabhängig davon wird
+  ``/proc/cmdline`` gelesen.
+* Honorieren alle relevanten Initramfs-Systeme ``init=`` (genkernel:
+  ``real_init=``)? Wo nicht, bleibt nur der Hook-Modus.
+* Modulladen ohne Initramfs bei Image-Roots: Kernel-Version im
+  Bootstrap mitführen oder ``loop``, ``squashfs``, ``overlay`` fest
+  einbauen?
+* ``trusted``-xattrs und Whiteouts beim Kopieren des Uppers: mit busybox
+  ``cp -a`` ausreichend, oder ist rsync Pflicht?
+* Sinnvolle Defaults für ``checkpoint`` und ``fold.max`` auf
+  Flash-Medien (Schreiblast pro Checkpoint).
