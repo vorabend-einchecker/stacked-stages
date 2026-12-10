@@ -1,10 +1,11 @@
-=========================
-TierFS – Designdokument
-=========================
+======================================
+stst (Stacked Stages) – Designdokument
+======================================
 
 :Status: Entwurf
-:Datum: 2026-12-06
-:Projekt: tierfs
+:Datum: 2026-12-10
+:Projekt: stacked-stages
+:Werkzeug: stst
 
 .. contents:: Inhalt
    :depth: 2
@@ -15,9 +16,9 @@ TierFS – Designdokument
 Zweck und Geltungsbereich
 =========================
 
-TierFS stellt Verzeichnisbäume – bis hin zur Dateisystemwurzel – als
-geschichtete Dateisysteme bereit, die gegen Stromausfälle gehärtet und
-trotzdem leicht zu warten sind. Das Grundprinzip:
+stst (*Stacked Stages*) stellt Verzeichnisbäume – bis hin zur
+Dateisystemwurzel – als geschichtete Dateisysteme bereit, die gegen
+Stromausfälle gehärtet und trotzdem leicht zu warten sind. Das Grundprinzip:
 
 * Die untere Schicht ist eine unveränderliche **Generation**, der letzte
   gewollte Zustand.
@@ -50,7 +51,7 @@ Nicht-Ziele
 
 * **Leistungs-Tiering** (heiße Blöcke auf schnellen Medien). Das gehört
   auf die Blockebene unterhalb des Dateisystems (dm-cache, lvmcache,
-  dm-writecache) und ist zu TierFS orthogonal.
+  dm-writecache) und ist zu stst orthogonal.
 * Migration einzelner Dateien nach Zugriffshäufigkeit.
 * Veränderung einer unteren Schicht, solange sie Teil eines gemounteten
   Overlays ist. Das ist bei OverlayFS undefiniert und wird konstruktiv
@@ -66,17 +67,17 @@ Plan 9
 ------
 
 Der File-Server von Plan 9 (später Fossil auf Venti) kombinierte zwei
-Konzepte, die TierFS bewusst trennt:
+Konzepte, die stst bewusst trennt:
 
 Cache-Hierarchie
    RAM, Disk und WORM-Jukebox. Die Disk war ein blockweiser Cache vor dem
-   WORM; die Wahrheit lag unten. Für TierFS ist das ein Block-Layer-Thema
+   WORM; die Wahrheit lag unten. Für stst ist das ein Block-Layer-Thema
    und außerhalb des Geltungsbereichs.
 
 Dump
    Ein regelmäßiger, unveränderlicher Snapshot, read-only erreichbar unter
    ``/n/dump/YYYY/MMDD``. Das ist das Vorbild für Generationen, Commit und
-   die Dump-Sicht in TierFS.
+   die Dump-Sicht in stst.
 
 Bestehende Scripte
 ------------------
@@ -113,18 +114,23 @@ Verwandte Ansätze
 Begriffe
 ========
 
-Tier
-   Ein von TierFS verwalteter Verzeichnisbaum an einem Mountpoint, z. B.
-   ``/``, ``/usr/src`` oder ``/var/lib/foo``. Ein Tier hat genau einen
-   Store, höchstens einen Upper und einen Modus.
+Stapel
+   Ein von stst verwalteter Verzeichnisbaum an einem Mountpoint, z. B.
+   ``/``, ``/usr/src`` oder ``/var/lib/foo``. Ein Stapel hat genau einen
+   Store, höchstens einen Upper und einen Modus. Seine Schichten von oben
+   nach unten: Upper, null oder mehr Zwischenschichten, Generation.
+
+Stufe
+   Eine Schicht eines Stapels (engl. *stage*). Änderungen wandern durch
+   Checkpoint und Fold von oben nach unten durch die Stufen.
 
 Store
-   Ablageort der Generationen eines Tiers: ein Verzeichnis, eine Partition
+   Ablageort der Generationen eines Stapels: ein Verzeichnis, eine Partition
    oder ein Block-Device. Der Store-Typ bestimmt, wie Generationen gebaut,
    geklont und gemountet werden.
 
 Generation
-   Ein unveränderlicher Stand eines Tiers mit fortlaufender Nummer. Je nach
+   Ein unveränderlicher Stand eines Stapels mit fortlaufender Nummer. Je nach
    Store eine Image-Datei, ein Verzeichnisbaum oder (beim ``plain``-Store)
    das Dateisystem selbst.
 
@@ -138,7 +144,7 @@ Upper
 
 Gemergte Sicht
    Das, was am Mountpoint sichtbar ist: Generation plus Upper. Commits
-   lesen grundsätzlich die gemergte Sicht. Dadurch muss TierFS die
+   lesen grundsätzlich die gemergte Sicht. Dadurch muss stst die
    Whiteout- und Opaque-Semantik von OverlayFS nie selbst nachbilden.
 
 Modus
@@ -160,10 +166,6 @@ Dump
    Read-only-Einhängen älterer Generationen zur Diagnose, für ``diff`` und
    Rollback.
 
-Stapel
-   Die Schichten eines Tiers von oben nach unten: Upper, null oder mehr
-   Zwischenschichten, Generation.
-
 Delta
    Unveränderlicher Abzug eines Uppers im Overlay-Format, als Teil einer
    Zwischenschicht.
@@ -184,9 +186,9 @@ Schichten
 
 ::
 
-   Deklaration      fstab  |  Kernel-Kommandozeile  |  /etc/tierfs/<name>.conf
+   Deklaration      fstab  |  Kernel-Kommandozeile  |  /etc/stst/<name>.conf
                         \            |                     /
-   Frontends     mount.tierfs   tierfs-init   tierfs (CLI)   OpenRC-Service
+   Frontends     mount.stst   stst-init   stst (CLI)   OpenRC-Service
                         \            |              |          /
    Kern                Zustandsautomat, Stapel, Transaktionen (core.sh)
                         /            |              \
@@ -197,13 +199,13 @@ Schichten
                   plain           persist                       postCommit
                                   delta (Zwischenschicht)       preCheckpoint
 
-* Die **Deklaration** beschreibt, *was* ein Tier ist.
+* Die **Deklaration** beschreibt, *was* ein Stapel ist.
 * Die **Frontends** sind dünne Einstiegspunkte. Alle sind dasselbe
   Multicall-Script und verhalten sich nach ``argv[0]``.
 * Der **Kern** kennt nur Fähigkeiten und Plugin-Funktionen, keine
   Dateisystemnamen.
 * **Plugins** implementieren je einen Vertrag. **Hooks** sind optionale
-  Shell-Funktionen pro Tier (z. B. ``emerge --sync`` vor dem Commit,
+  Shell-Funktionen pro Stapel (z. B. ``emerge --sync`` vor dem Commit,
   Bind-Mount für ``distfiles``).
 
 Modi
@@ -227,14 +229,14 @@ Modi
    * Beim ``plain``-Store: ``remount,rw`` (bisher ``mnt.system.rw`` bzw.
      ``overlay=disable``).
 
-Der Modus lässt sich pro Tier setzen; für das Root-Tier über die
+Der Modus lässt sich pro Stapel setzen; für den Root-Stapel über die
 Kernel-Kommandozeile.
 
 
 Mehrstufige Stapel
 ==================
 
-Allgemein ist ein Tier ein Stapel von Schichten, von oben nach unten:
+Allgemein besteht ein Stapel aus Schichten (Stufen), von oben nach unten:
 
 * genau eine **Arbeitsschicht** (Upper),
 * beliebig viele **Zwischenschichten** aus Deltas, auch keine,
@@ -305,9 +307,9 @@ Session-Delta
 Mehr als drei Stufen
 --------------------
 
-``stack=`` ist beliebig lang, z. B. tmpfs, Deltas auf schnellem Medium,
+``stages=`` ist beliebig lang, z. B. tmpfs, Deltas auf schnellem Medium,
 Deltas auf langsamerem Medium, Generation. Für einen Fold von einer
-Delta-Schicht in eine tiefere Delta-Schicht muss TierFS die
+Delta-Schicht in eine tiefere Delta-Schicht muss stst die
 Whiteout-Semantik nicht selbst nachbilden:
 
 #. Privates Overlay mounten: ``lowerdir`` = Schichten unterhalb der
@@ -413,7 +415,7 @@ Zeiger-Plugins
 Plugin-Vertrag
 --------------
 
-Plugins sind Shell-Dateien unter ``lib/tierfs/<art>/<name>.sh``. Der Kern
+Plugins sind Shell-Dateien unter ``lib/stst/<art>/<name>.sh``. Der Kern
 ruft Operationen über einen Dispatcher auf, z. B.
 ``storeCall genBuild …``, der ``store_<name>_genBuild`` aufruft. Alle
 Funktionen liefern 0 bei Erfolg, sonst einen Fehlercode, und schreiben
@@ -591,7 +593,7 @@ Wartung bei ``writable``-Stores
 #. ``genClone current N.part``; ``pending`` auf ``N.part`` setzen.
 #. ``N.part`` direkt rw am Mountpoint mounten.
 #. Wartungsarbeiten.
-#. ``tierfs seal``: ``genSeal N``, ``previous`` und ``current`` umsetzen,
+#. ``stst seal``: ``genSeal N``, ``previous`` und ``current`` umsetzen,
    ``pending`` entfernen.
 
 Ein Absturz während der Wartung lässt ``current`` unberührt. Beim nächsten
@@ -603,9 +605,9 @@ Boot-Validierung und Fallback
 
 * Schlägt ``genMount current`` fehl, versucht der Kern ``valid``, dann
   ``previous`` und protokolliert den Rückfall.
-* ``tierfs validate`` setzt ``valid`` auf ``current``. Es läuft spät im
+* ``stst validate`` setzt ``valid`` auf ``current``. Es läuft spät im
   Boot (eigener OpenRC-Service im Default-Runlevel) oder manuell.
-* Root mit ``writable``-Store: ``tierfs-init`` zählt ``trial`` hoch,
+* Root mit ``writable``-Store: ``stst-init`` zählt ``trial`` hoch,
   solange ``current`` ≠ ``valid``. Überschreitet der Zähler die Grenze,
   bootet ``valid``. ``validate`` setzt den Zähler zurück.
 * Root mit ``image``-Store: Fallback braucht den Bootloader
@@ -625,7 +627,7 @@ Prüfen und verweigern
 Shutdown nach ``killprocs``
    Im OpenRC-Shutdown-Runlevel läuft der Commit nach ``killprocs`` und vor
    ``mount-ro`` (Reihenfolge zu verifizieren). Danach gibt es keine
-   Schreiber mehr. Für das Root-Tier ist das der Regelfall.
+   Schreiber mehr. Für den Root-Stapel ist das der Regelfall.
 
 Eingefrorener Upper (spätere Ausbaustufe)
    ``mount -o remount,ro`` des Overlays, danach Commit aus der nun
@@ -640,7 +642,7 @@ Rotation ohne Unterbrechung (spätere Ausbaustufe)
 
 Auslöser für Commits:
 
-* ``manual``: ``tierfs commit <tier>``
+* ``manual``: ``stst commit <stapel>``
 * ``shutdown``: beim Herunterfahren, unterdrückbar über Signaldatei
 * ``idle``: nach Ruhephase (z. B. AutoFS-Expire), spätere Ausbaustufe
 * Füllstand des flüchtigen Uppers, spätere Ausbaustufe
@@ -655,15 +657,15 @@ fstab
 ::
 
    # <store>          <mountpoint>     <type>  <options>                                       <dump> <pass>
-   /store/usr-src     /usr/src         tierfs  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown,keep=2   0 0
-   /store/var-lib     /var/lib         tierfs  name=var-lib,store=writable,upper=tmpfs,commit=manual,keep=3       0 0
-   /dev/mmcblk0p3     /opt/data        tierfs  name=data,store=plain,upper=none,mode=sealed                       0 0
-   /store/etc-app     /etc/app         tierfs  name=app,stack=tmpfs:delta:squashfs,checkpoint=shutdown,fold.max=8   0 0
+   /store/usr-src     /usr/src         stst  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown,keep=2   0 0
+   /store/var-lib     /var/lib         stst  name=var-lib,store=writable,upper=tmpfs,commit=manual,keep=3       0 0
+   /dev/mmcblk0p3     /opt/data        stst  name=data,store=plain,upper=none,mode=sealed                       0 0
+   /store/etc-app     /etc/app         stst  name=app,stages=tmpfs:delta:squashfs,checkpoint=shutdown,fold.max=8   0 0
 
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | Option         | Werte                                      | Default        | Bedeutung                                    |
 +================+============================================+================+==============================================+
-| ``name``       | Bezeichner                                 | aus Mountpoint | Name des Tiers; Quelle im ``mountinfo``,     |
+| ``name``       | Bezeichner                                 | aus Mountpoint | Name des Stapels; Quelle im ``mountinfo``,   |
 |                |                                            |                | Name der Konfigurationsdatei                 |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``store``      | ``squashfs``, ``erofs``, ``writable``,     | –              | Store-Plugin                                 |
@@ -689,7 +691,7 @@ fstab
 | ``ovl.*``      | OverlayFS-Optionen                         | –              | Durchreichen an OverlayFS, z. B.             |
 |                |                                            |                | ``ovl.xino=off``                             |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``stack``      | Schichten von oben nach unten, getrennt    | aus ``upper``  | Mehrstufiger Stapel, z. B.                   |
+| ``stages``     | Schichten von oben nach unten, getrennt    | aus ``upper``  | Mehrstufiger Stapel, z. B.                   |
 |                | durch ``:``                                | und ``store``  | ``tmpfs:delta:squashfs``; ersetzt ``upper``  |
 |                |                                            |                | und ``store``                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -701,31 +703,31 @@ fstab
 
 Optionen, die Leerzeichen oder Kommas brauchen (z. B. ``mksquashfs``-
 Parameter), sowie Hooks stehen nicht in der ``fstab``, sondern in
-``/etc/tierfs/<name>.conf``. Diese Datei ist ein POSIX-sh-Fragment mit
+``/etc/stst/<name>.conf``. Diese Datei ist ein POSIX-sh-Fragment mit
 Variablen und optionalen Hook-Funktionen.
 
-Kernel-Kommandozeile (Root-Tier)
---------------------------------
+Kernel-Kommandozeile (Root-Stapel)
+----------------------------------
 
 ::
 
-   root=/dev/mmcblk0p2 ro init=/sbin/tierfs-init tierfs.root=store=plain,upper=tmpfs
-   root=/dev/mmcblk0p2 ro init=/.tierfs/init tierfs.root=stack=tmpfs:delta:squashfs tierfs.init=/sbin/init
+   root=/dev/mmcblk0p2 ro init=/sbin/stst-init stst.root=store=plain,upper=tmpfs
+   root=/dev/mmcblk0p2 ro init=/.stst/init stst.root=stages=tmpfs:delta:squashfs stst.init=/sbin/init
 
-* ``tierfs.root=`` verwendet dieselbe Optionssyntax wie die ``fstab``.
-* ``tierfs.mode=maint`` ist die Kurzform für den Wartungsstart.
-* ``tierfs.init=`` (Alias ``originit=``) bestimmt das ursprüngliche Init.
-* ``tierfs=off`` schaltet TierFS ab; ``overlay=disable`` ist ein Alias
+* ``stst.root=`` verwendet dieselbe Optionssyntax wie die ``fstab``.
+* ``stst.mode=maint`` ist die Kurzform für den Wartungsstart.
+* ``stst.init=`` (Alias ``originit=``) bestimmt das ursprüngliche Init.
+* ``stst=off`` schaltet stst ab; ``overlay=disable`` ist ein Alias
   (Kompatibilität mit ``init-overlay``).
-* ``tierfs.onerror=ro|init|shell|panic`` bestimmt die Fehlerpolitik.
+* ``stst.onerror=ro|init|shell|panic`` bestimmt die Fehlerpolitik.
 * Bei Root aus einer ``writable``- oder ``plain``-Generation kann
-  ``/etc/tierfs/root.conf`` aus der Generation selbst gelesen werden,
+  ``/etc/stst/root.conf`` aus der Generation selbst gelesen werden,
   bevor das Overlay entsteht. Die Konfiguration ist damit versioniert.
 
 Signaldateien
 -------------
 
-``/run/tierfs/<name>/nocommit``
+``/run/stst/<name>/nocommit``
    Unterdrückt den nächsten automatischen Commit (flüchtig).
 
 ``<store>/nocommit``
@@ -739,44 +741,44 @@ Signaldateien
 Frontends
 =========
 
-``tierfs`` (CLI)
-----------------
+``stst`` (CLI)
+--------------
 
 +------------------------------+------------------------------------------------------+-------------------------------+
 | Kommando                     | Wirkung                                              | Bisher                        |
 +==============================+======================================================+===============================+
-| ``init <tier>``              | erste Generation aus dem vorhandenen Baum erzeugen   | ``makeImage``                 |
+| ``init <stapel>``            | erste Generation aus dem vorhandenen Baum erzeugen   | ``makeImage``                 |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``mount <tier>``             | Tier gemäß Modus mounten                             | ``start``                     |
+| ``mount <stapel>``           | Stapel gemäß Modus mounten                           | ``start``                     |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``umount <tier>``            | Tier aushängen, ggf. mit Commit gemäß ``commit=``    | ``stop``                      |
+| ``umount <stapel>``          | Stapel aushängen, ggf. mit Commit gemäß ``commit=``  | ``stop``                      |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``commit <tier>``            | Commit ausführen                                     | ``squash``                    |
+| ``commit <stapel>``          | Commit ausführen                                     | ``squash``                    |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``checkpoint <tier>``        | Upper als Session-Delta sichern                      | –                             |
+| ``checkpoint <stapel>``      | Upper als Session-Delta sichern                      | –                             |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``discard <tier>``           | Upper bzw. ``pending`` verwerfen                     | ``revert``                    |
+| ``discard <stapel>``         | Upper bzw. ``pending`` verwerfen                     | ``revert``                    |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``status [<tier>]``          | Modus, Generationen, Zeiger, ungesicherte Änderungen | ``hasChanges``, ``show``      |
+| ``status [<stapel>]``        | Modus, Generationen, Zeiger, ungesicherte Änderungen | ``hasChanges``, ``show``      |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``maint <tier>``             | in den Wartungsmodus wechseln (Teilbäume)            | ``mnt.system.rw start``       |
+| ``maint <stapel>``           | in den Wartungsmodus wechseln (Teilbäume)            | ``mnt.system.rw start``       |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``seal <tier>``              | Wartung abschließen                                  | ``mnt.system.rw stop``        |
+| ``seal <stapel>``            | Wartung abschließen                                  | ``mnt.system.rw stop``        |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``validate <tier>``          | ``valid`` auf ``current`` setzen                     | –                             |
+| ``validate <stapel>``        | ``valid`` auf ``current`` setzen                     | –                             |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``dump <tier> [<gen>]``      | Generationen auflisten bzw. read-only einhängen      | –                             |
+| ``dump <stapel> [<gen>]``    | Generationen auflisten bzw. read-only einhängen      | –                             |
 +------------------------------+------------------------------------------------------+-------------------------------+
-| ``gc <tier>``                | Generationen und ``.part``-Reste aufräumen           | –                             |
+| ``gc <stapel>``              | Generationen und ``.part``-Reste aufräumen           | –                             |
 +------------------------------+------------------------------------------------------+-------------------------------+
 
-``mount.tierfs`` und ``umount.tierfs``
---------------------------------------
+``mount.stst`` und ``umount.stst``
+----------------------------------
 
 Helper für ``mount(8)``. Die Quelle des Overlays wird als
-``tierfs:<name>@<gen>`` gesetzt; damit ist jeder Mount in
+``stst:<name>@<gen>`` gesetzt; damit ist jeder Mount in
 ``/proc/self/mountinfo`` selbstbeschreibend, ohne zusätzliche Zustandsdatei.
-Mit util-linux kann ``uhelper=tierfs`` dafür sorgen, dass ``umount``
+Mit util-linux kann ``uhelper=stst`` dafür sorgen, dass ``umount``
 den Helper aufruft. Das ist Komfort, nicht Basis: busybox unterstützt es
 nicht. Ohne Helper-Unterstützung werden die Zeilen mit ``noauto``
 versehen und vom OpenRC-Service gemountet.
@@ -784,29 +786,29 @@ versehen und vom OpenRC-Service gemountet.
 OpenRC-Services
 ---------------
 
-``tierfs``
-   Boot-Runlevel, ``need localmount``. Mountet ``tierfs``-Zeilen der
+``stst``
+   Boot-Runlevel, ``need localmount``. Mountet ``stst``-Zeilen der
    ``fstab`` in Reihenfolge, beim Stop Commit gemäß ``commit=`` in
    umgekehrter Reihenfolge.
 
-``tierfs-shutdown``
+``stst-shutdown``
    Shutdown-Runlevel, nach ``killprocs``, vor ``mount-ro``. Commit für
-   Tiers, die beim Stop von ``tierfs`` belegt waren, insbesondere ``/``.
+   Stapel, die beim Stop von ``stst`` belegt waren, insbesondere ``/``.
 
-``tierfs-validate``
-   Default-Runlevel, spät. Setzt ``valid`` für alle Tiers.
+``stst-validate``
+   Default-Runlevel, spät. Setzt ``valid`` für alle Stapel.
 
-``tierfs-init``
-   ``init=``-Wrapper für das Root-Tier (siehe unten).
+``stst-init``
+   ``init=``-Wrapper für den Root-Stapel (siehe unten).
 
 
-Root-Tier und Bootkette
-=======================
+Root-Stapel und Bootkette
+=========================
 
 Grundprinzip
 ------------
 
-``tierfs-init`` ist eine Stufe **nach** dem Root-Mount und arbeitet
+``stst-init`` ist eine Stufe **nach** dem Root-Mount und arbeitet
 unabhängig davon, wer das Root gemountet hat:
 
 Ohne Initramfs
@@ -817,43 +819,43 @@ Mit Initramfs
    startet das Programm aus ``init=`` (dracut, initramfs-tools, Alpine
    ``mkinitfs``) bzw. ``real_init=`` (genkernel).
 
-In beiden Fällen läuft ``tierfs-init`` als PID 1 mit einem echten
+In beiden Fällen läuft ``stst-init`` als PID 1 mit einem echten
 Dateisystem als Wurzel. ``pivot_root`` ist damit zulässig, und der Ablauf
-ist identisch. TierFS lässt sich so jedem System hinzufügen, ohne ein
+ist identisch. stst lässt sich so jedem System hinzufügen, ohne ein
 vorhandenes Initramfs zu verändern.
 
 Ablauf
 ------
 
 #. ``/proc`` mounten, falls nötig, und ``/proc/cmdline`` auswerten.
-   Parameter mit Punkt (``tierfs.*``) reicht der Kernel nicht als
-   Umgebung an ``init`` weiter (zu verifizieren); ``tierfs-init`` liest
+   Parameter mit Punkt (``stst.*``) reicht der Kernel nicht als
+   Umgebung an ``init`` weiter (zu verifizieren); ``stst-init`` liest
    daher grundsätzlich ``/proc/cmdline``.
-#. Läuft ``tierfs-init`` nicht als PID 1: Abbruch.
-#. Bei ``tierfs=off`` oder ``tierfs.mode=maint`` mit ``plain``-Store:
+#. Läuft ``stst-init`` nicht als PID 1: Abbruch.
+#. Bei ``stst=off`` oder ``stst.mode=maint`` mit ``plain``-Store:
    sofort das ursprüngliche Init starten (siehe unten).
 #. Generation bereitstellen; beim ``plain``-Store die Wurzel per Bind,
    anschließend ``remount,bind,ro`` (in ``init-overlay`` fehlte das,
    ``robase`` war beschreibbar sichtbar).
 #. Zwischenschichten und Upper bereitstellen, Overlay mit Quelle
-   ``tierfs:root@<gen>`` mounten.
+   ``stst:root@<gen>`` mounten.
 #. Vorhandene Mounts (``/dev``, ``/proc`` …) verschieben; Store,
-   Generation, Zwischenschichten und Upper unter ``/.tierfs/`` der neuen
+   Generation, Zwischenschichten und Upper unter ``/.stst/`` der neuen
    Wurzel erreichbar machen.
-#. ``pivot_root . .tierfs/pivot`` und ``exec chroot . <init> <argumente>``.
+#. ``pivot_root . .stst/pivot`` und ``exec chroot . <init> <argumente>``.
 
 Verkettung zum ursprünglichen Init
 ----------------------------------
 
-* ``tierfs.init=<pfad>`` bestimmt das Init, das nach dem Aufbau in der
+* ``stst.init=<pfad>`` bestimmt das Init, das nach dem Aufbau in der
   neuen Wurzel gestartet wird. ``originit=<pfad>`` wird als Alias
   akzeptiert.
 * Ohne Angabe gilt die Suchreihenfolge des Kernels: ``/sbin/init``,
   ``/etc/init``, ``/bin/init``, ``/bin/sh``.
-* Die eigenen Argumente von ``tierfs-init`` (z. B. ``single`` oder alles
+* Die eigenen Argumente von ``stst-init`` (z. B. ``single`` oder alles
   nach ``--`` auf der Kernel-Kommandozeile) werden unverändert
   weitergereicht.
-* Fehlerpolitik ``tierfs.onerror=``:
+* Fehlerpolitik ``stst.onerror=``:
 
   ``ro`` (Default)
      Ursprüngliches Init auf der unveränderten Wurzel, read-only.
@@ -862,30 +864,30 @@ Verkettung zum ursprünglichen Init
   ``shell``
      Notfall-Shell.
   ``panic``
-     ``tierfs-init`` beendet sich; der Kernel reagiert mit Panic bzw.
+     ``stst-init`` beendet sich; der Kernel reagiert mit Panic bzw.
      Neustart gemäß ``panic=``.
 
 * ``overlay=disable`` und ``/overlay/disable`` bleiben als Aliase für
-  ``tierfs=off`` erhalten (Kompatibilität mit ``init-overlay``).
+  ``stst=off`` erhalten (Kompatibilität mit ``init-overlay``).
 
 Wurzel-Varianten
 ----------------
 
 ``plain``-Store (erste Ausbaustufe)
    Die Root-Partition ist ein gewöhnliches RootFS,
-   ``init=/sbin/tierfs-init`` liegt darin selbst. Kein Bootstrap nötig.
+   ``init=/sbin/stst-init`` liegt darin selbst. Kein Bootstrap nötig.
 
 Store-Partition als Wurzel
    ``root=`` zeigt auf die Store-Partition. Auf deren Wurzel liegt ein
-   kleines Bootstrap ``/.tierfs/`` mit statischer busybox, Bibliothek und
-   ``init`` (``#!/.tierfs/busybox sh``); die Generationen liegen unter
+   kleines Bootstrap ``/.stst/`` mit statischer busybox, Bibliothek und
+   ``init`` (``#!/.stst/busybox sh``); die Generationen liegen unter
    ``/gen/``. Damit funktionieren **alle** Store-Typen ohne
    Initramfs-Integration, auch Image-Roots: Die SquashFS- oder
    EROFS-Generation wird als Loop-Datei von der Store-Partition
    gemountet. Nach ``pivot_root`` bleibt die Store-Partition unter
-   ``/.tierfs/store`` eingehängt, genau dort, wo Commit und Checkpoint sie
+   ``/.stst/store`` eingehängt, genau dort, wo Commit und Checkpoint sie
    brauchen. Benötigte Module (``loop``, ``squashfs``, ``overlay``) sind
-   eingebaut oder werden per ``insmod`` aus ``/.tierfs/modules/<kver>/``
+   eingebaut oder werden per ``insmod`` aus ``/.stst/modules/<kver>/``
    geladen, wie ``insmodule`` in ``init-overlay``.
 
 A/B-Partitionen (Alternative für den RPi)
@@ -912,7 +914,7 @@ Initramfs-Hook
    ``rootAssemble`` auf und verschiebt das Ergebnis per ``mount --move``
    zurück an den Root-Pfad des Initramfs. Das Initramfs fährt danach
    unverändert fort und startet das Init aus seinem ``init=``;
-   ``tierfs.init`` ist in diesem Modus überflüssig.
+   ``stst.init`` ist in diesem Modus überflüssig.
 
 Der Hook-Modus ist nötig, wenn das Root selbst nur über das Initramfs
 erreichbar ist (Verschlüsselung, LVM, Netzwerk), oder wenn man die
@@ -928,10 +930,10 @@ Repository-Struktur
 
 ::
 
-   tierfs/
+   stacked-stages/
        doc/
            design.rst
-       lib/tierfs/
+       lib/stst/
            core.sh               Zustandsautomat, Transaktionen, Dispatcher
            config.sh             fstab-, cmdline- und conf-Auswertung
            store/squashfs.sh
@@ -948,13 +950,13 @@ Repository-Struktur
        boot/
            initramfs-tools/      init-bottom-Hook
            dracut/               pre-pivot-Modul
-           bootstrap/            Inhalt von /.tierfs/ für Store-Partitionen
+           bootstrap/            Inhalt von /.stst/ für Store-Partitionen
        sbin/
-           tierfs                Multicall: tierfs, mount.tierfs, umount.tierfs, tierfs-init
+           stst                Multicall: stst, mount.stst, umount.stst, stst-init
        openrc/
-           tierfs.initd
-           tierfs-shutdown.initd
-           tierfs-validate.initd
+           stst.initd
+           stst-shutdown.initd
+           stst-validate.initd
        examples/
            kernel-src.conf
            portage.conf
@@ -968,7 +970,7 @@ Konventionen
 * Funktionen in camelCase wie in den bestehenden Scripten. Plugin-
   Funktionen tragen Art und Plugin als Präfix, mit Unterstrich als
   Namensraum-Trenner: ``store_squashfs_genBuild``.
-* Variablen der Konfiguration in Großbuchstaben mit Präfix ``TIERFS_``;
+* Variablen der Konfiguration in Großbuchstaben mit Präfix ``STST_``;
   interne Variablen in camelCase, in Funktionen mit Plugin-Präfix, da
   POSIX-sh kein ``local`` garantiert (busybox und dash unterstützen es;
   Entscheidung siehe offene Punkte).
@@ -981,7 +983,7 @@ Teststrategie
 -------------
 
 * Unit-Ebene: Plugins gegen Loop-Images und tmpfs-Stores.
-* Fehlerinjektion: Umgebungsvariable ``TIERFS_FAULT=<schritt>`` bricht an
+* Fehlerinjektion: Umgebungsvariable ``STST_FAULT=<schritt>`` bricht an
   benannten Stellen der Transaktion hart ab. Jede Zeile der
   Absturzanalyse wird so als Testfall abgebildet.
 * Simulierter Stromausfall in QEMU: ``echo b > /proc/sysrq-trigger``
@@ -995,11 +997,11 @@ Ausbaustufen
 Fundament
 ---------
 
-* ``core.sh``, Dispatcher, Konfiguration aus ``/etc/tierfs/<name>.conf``.
+* ``core.sh``, Dispatcher, Konfiguration aus ``/etc/stst/<name>.conf``.
 * Store ``squashfs`` mit Generationen, Zeiger ``symlink``, Upper
   ``tmpfs`` und ``none``.
-* CLI und OpenRC-Service ``tierfs``.
-* Erster Anwender: ``squash_kernel`` als ``/etc/tierfs/kernel-src.conf``.
+* CLI und OpenRC-Service ``stst``.
+* Erster Anwender: ``squash_kernel`` als ``/etc/stst/kernel-src.conf``.
 * Fehlerinjektion und Absturztests für den Commit.
 
 Root (RPi, Alpine)
@@ -1009,31 +1011,31 @@ Wird parallel zum Fundament begonnen, nutzt dieselbe Bibliothek.
 
 * Store ``plain`` (ersetzt ``mnt.system.rw`` und das Verhalten von
   ``init-overlay``).
-* ``tierfs-init`` als Stufe nach dem Root-Mount mit Modi ``sealed`` und
-  ``maint``, Verkettung zum ursprünglichen Init (``tierfs.init``,
+* ``stst-init`` als Stufe nach dem Root-Mount mit Modi ``sealed`` und
+  ``maint``, Verkettung zum ursprünglichen Init (``stst.init``,
   ``originit``) und Fehlerpolitik. Läuft mit und ohne Initramfs.
-* Root zunächst ohne Commit: flüchtig, Wartung per ``tierfs.mode=maint``.
+* Root zunächst ohne Commit: flüchtig, Wartung per ``stst.mode=maint``.
 
 Generationen für beschreibbare Stores
 -------------------------------------
 
 * Store ``writable`` mit ``reflink``, ``hardlink``, ``copy``.
 * Wartung über ``pending`` und ``seal``.
-* Root-Commit beim Shutdown (``tierfs-shutdown``), Bootstrap
-  ``/.tierfs/``, Probestart-Zähler, ``tierfs-validate``.
+* Root-Commit beim Shutdown (``stst-shutdown``), Bootstrap
+  ``/.stst/``, Probestart-Zähler, ``stst-validate``.
 
 Mehrstufige Stapel
 ------------------
 
-* ``stack=``, Zwischenschicht ``delta``, Session-Delta, Checkpoint beim
+* ``stages=``, Zwischenschicht ``delta``, Session-Delta, Checkpoint beim
   Shutdown, Fold in die Generation.
-* Root mit Store-Partition als Wurzel und Bootstrap ``/.tierfs/``,
+* Root mit Store-Partition als Wurzel und Bootstrap ``/.stst/``,
   auch für Image-Roots ohne Initramfs.
 
 Integration
 -----------
 
-* ``mount.tierfs``, ``fstab``-Auswertung, ``uhelper``.
+* ``mount.stst``, ``fstab``-Auswertung, ``uhelper``.
 * Upper ``persist`` und ``zram``, Store ``erofs``.
 * Initramfs-Hook-Modus (initramfs-tools, dracut, Alpine).
 * Fold zwischen Delta-Schichten (Stapel mit mehr als drei Stufen).
@@ -1065,8 +1067,8 @@ Offene Punkte und zu verifizierende Annahmen
 * Root-Generationen auf dem RPi: Bootstrap-Verzeichnis auf einer
   Partition oder A/B-Partitionen mit ``tryboot``?
 * Umgang mit ``fuser``-Belegung beim Shutdown-Commit von Teilbäumen:
-  verschieben auf ``tierfs-shutdown`` oder verwerfen mit Protokoll?
-* Werden Kernel-Parameter mit Punkt (``tierfs.*``) wirklich nicht als
+  verschieben auf ``stst-shutdown`` oder verwerfen mit Protokoll?
+* Werden Kernel-Parameter mit Punkt (``stst.*``) wirklich nicht als
   Umgebungsvariablen an ``init`` übergeben? Unabhängig davon wird
   ``/proc/cmdline`` gelesen.
 * Honorieren alle relevanten Initramfs-Systeme ``init=`` (genkernel:
