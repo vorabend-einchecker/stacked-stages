@@ -1,0 +1,6 @@
+# Gemeinsame Einstellungen für shellcheck (lokal und in der CI).
+shell=sh
+external-sources=true
+source-path=SCRIPTDIR
+# Einfache Anführungszeichen um "sh -c"-Programme sind hier Absicht.
+disable=SC2016
