@@ -56,7 +56,7 @@ upper_tmpfs_isEmpty() {
 	local f
 	for f in "$stackUpperPath"/upper/* "$stackUpperPath"/upper/.*; do
 		case ${f##*/} in
-		. | ..) continue ;;
+		'.' | '..') continue ;;
 		esac
 		[ -e "$f" ] || [ -L "$f" ] || continue
 		return 1
