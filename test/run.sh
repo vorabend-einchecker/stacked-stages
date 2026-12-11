@@ -8,6 +8,9 @@
 #
 # Einzelne Tests: sh test/run.sh test/t-cli.sh
 #
+# Ein Test, der mit Exit-Code 77 endet, gilt als übersprungen (z. B.
+# fehlendes Werkzeug); er zählt nicht als Fehler.
+#
 # SPDX-License-Identifier: GPL-2.0-only
 
 set -u
@@ -28,6 +31,7 @@ fi
 
 runTotal=0
 runFailed=0
+runSkipped=0
 
 printf 'Shell: %s\n' "$STST_SHELL"
 
@@ -37,15 +41,23 @@ for runTest in "$@"; do
 	export TEST_TMPROOT
 	# STST_SHELL darf aus mehreren Wörtern bestehen ("busybox ash").
 	# shellcheck disable=SC2086
-	if TEST_FILE=$runTest $STST_SHELL -c \
-		'. "$TEST_TOPDIR/test/lib.sh"; . "$TEST_FILE"'; then
-		printf 'ok    %s\n' "${runTest##*/}"
-	else
+	TEST_FILE=$runTest $STST_SHELL -c \
+		'. "$TEST_TOPDIR/test/lib.sh"; . "$TEST_FILE"'
+	runRc=$?
+	case $runRc in
+	0) printf 'ok    %s\n' "${runTest##*/}" ;;
+	77)
+		printf 'skip  %s\n' "${runTest##*/}"
+		runSkipped=$((runSkipped + 1))
+		;;
+	*)
 		printf 'FAIL  %s\n' "${runTest##*/}"
 		runFailed=$((runFailed + 1))
-	fi
+		;;
+	esac
 	rm -rf "$TEST_TMPROOT"
 done
 
-printf '%d Tests, %d fehlgeschlagen\n' "$runTotal" "$runFailed"
+printf '%d Tests, %d fehlgeschlagen, %d übersprungen\n' \
+	"$runTotal" "$runFailed" "$runSkipped"
 [ "$runFailed" -eq 0 ]

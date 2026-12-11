@@ -40,6 +40,52 @@ testTmpDir() {
 	mktemp -d "$TEST_TMPROOT/t.XXXXXX"
 }
 
+# testRequire <kommando>...
+#
+# Überspringt den Test (Exit-Code 77), wenn ein Kommando fehlt.
+testRequire() {
+	for testCmd in "$@"; do
+		if ! command -v "$testCmd" >/dev/null 2>&1; then
+			printf '  übersprungen: %s fehlt\n' "$testCmd" >&2
+			exit 77
+		fi
+	done
+}
+
+# testLoadCore
+#
+# Bindet lib/stst/core.sh mit der schlichten Ersatzausgabe ein.
+testLoadCore() {
+	STST_LIBDIR=$TEST_TOPDIR/lib/stst
+	STST_FUNCTIONS=none
+	# shellcheck source=../lib/stst/core.sh
+	. "$STST_LIBDIR/core.sh"
+	coreMsgInit
+}
+
+# testWithFault <schritt> <kommando> [<argumente>...]
+#
+# Führt das Kommando mit STST_FAULT=<schritt> aus. Zusammen mit
+# assertStatus läuft das in einer Subshell; faultPoint beendet dann nur
+# diese mit Exit-Code 99.
+testWithFault() {
+	STST_FAULT=$1
+	shift
+	"$@"
+}
+
+# testGenCat <gen> <datei>
+#
+# Gibt eine Datei aus der SquashFS-Generation <gen> in stackStore aus.
+testGenCat() {
+	testCatDir=$(testTmpDir)
+	rmdir "$testCatDir"
+	unsquashfs -d "$testCatDir" "$stackStore/gen/$1.sqfs" >/dev/null 2>&1 ||
+		return 1
+	cat "$testCatDir/$2"
+	rm -rf "$testCatDir"
+}
+
 testDone() {
 	[ "$testFailures" -eq 0 ]
 	exit $?
