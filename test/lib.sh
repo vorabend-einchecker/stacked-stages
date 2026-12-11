@@ -52,6 +52,23 @@ testRequire() {
 	done
 }
 
+# testRequireRoot
+#
+# Überspringt den Test, wenn nicht als root oder ohne Mount-Rechte
+# (z. B. in einem nicht privilegierten Container) ausgeführt.
+testRequireRoot() {
+	if [ "$(id -u)" -ne 0 ]; then
+		printf '  übersprungen: braucht root\n' >&2
+		exit 77
+	fi
+	testRootProbe=$(testTmpDir)
+	if ! mount -t tmpfs none "$testRootProbe" 2>/dev/null; then
+		printf '  übersprungen: keine Mount-Rechte\n' >&2
+		exit 77
+	fi
+	umount "$testRootProbe"
+}
+
 # testLoadCore
 #
 # Bindet lib/stst/core.sh mit der schlichten Ersatzausgabe ein.
@@ -60,6 +77,8 @@ testLoadCore() {
 	STST_FUNCTIONS=none
 	# shellcheck source=../lib/stst/core.sh
 	. "$STST_LIBDIR/core.sh"
+	# shellcheck source=../lib/stst/stack.sh
+	. "$STST_LIBDIR/stack.sh"
 	coreMsgInit
 }
 

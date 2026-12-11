@@ -728,7 +728,10 @@ fstab
 |                |                                            |                | `Mountpunkte und Notbetrieb`_                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``upper.path`` | Pfad                                       | ``/run/stst/`` | Ort des Uppers; bei ``tmpfs`` legt stst dort |
-|                |                                            | ``<name>``     | einen eigenen tmpfs an                       |
+|                |                                            | ``<name>/rw``  | einen eigenen tmpfs an                       |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``onerror``    | ``ro``, ``fail``                           | ``ro``         | Scheitern von Upper oder Overlay: Warnung    |
+|                |                                            |                | (Generation read-only nutzbar) oder Fehler   |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``squashfs.``  | ``xz``, ``zstd``, ``gzip``, …              | siehe unten    | Kompressor für ``mksquashfs``                |
 | ``comp``       |                                            |                |                                              |
@@ -803,14 +806,17 @@ Signaldateien
 -------------
 
 ``/run/stst/<name>/nocommit``
-   Unterdrückt den nächsten automatischen Commit (flüchtig).
+   Unterdrückt den nächsten automatischen Commit (flüchtig, wird dabei
+   verbraucht).
 
 ``<store>/nocommit``
    Unterdrückt automatische Commits dauerhaft.
 
 ``<store>/commit-requested``
    Fordert beim nächsten Shutdown einen Commit an, auch bei
-   ``commit=manual``.
+   ``commit=manual``. Wird nach erfolgreichem Commit entfernt.
+
+``nocommit`` hat Vorrang vor ``commit-requested``.
 
 
 Mountpunkte und Notbetrieb
@@ -835,7 +841,15 @@ ein Fehler bricht den weiteren Aufbau ab:
 
 Ein Aufbau muss manuell wiederholbar sein: Bereits erreichte Stufen werden
 erkannt und mit ``ok`` übergangen. Bleibt der Stapel read-only, ist das
-eine Warnung; der Stapel ist benutzbar.
+eine Warnung; der Stapel ist benutzbar (``onerror=ro``, Default). Mit
+``onerror=fail`` ist es ein Fehler; die Generation bleibt trotzdem
+gemountet, ein erneuter Aufbau setzt dort fort.
+
+Ein Commit im laufenden Betrieb wird verweigert, wenn der Stapel belegt
+ist (``fuser -m``), wenn kein Overlay gemountet ist oder wenn die
+gemountete Generation nicht ``current`` ist. Nach dem Commit wird der
+Stapel auf der neuen Generation neu aufgebaut; der flüchtige Upper ist
+damit verworfen.
 
 Außerhalb von ``openrc-run`` bindet das CLI die Funktionsbibliothek von
 OpenRC ein, sofern vorhanden, sonst eine schlichte Ersatzausgabe.
@@ -1037,7 +1051,8 @@ Repository-Struktur
        doc/
            design.rst
        lib/stst/
-           core.sh               Zustandsautomat, Transaktionen, Dispatcher
+           core.sh               Transaktionen, Dispatcher, Meldungen, mountinfo
+           stack.sh              Stapel aufbauen, abbauen, committen
            config.sh             fstab-, cmdline- und conf-Auswertung
            store/squashfs.sh
            store/erofs.sh

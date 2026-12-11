@@ -29,6 +29,26 @@ if [ $# -eq 0 ]; then
 	set -- "$TEST_TOPDIR"/test/t-*.sh
 fi
 
+# runUnmountBelow <pfad>
+#
+# Hängt alle Mounts unterhalb von <pfad> aus, neueste zuerst, damit
+# "rm -rf" nicht in gemountete Dateisysteme greift.
+runUnmountBelow() {
+	runTries=0
+	while [ $runTries -lt 50 ]; do
+		runLast=
+		while read -r _ _ _ _ runMp _; do
+			case $runMp in
+			"$1"/*) runLast=$runMp ;;
+			esac
+		done </proc/self/mountinfo
+		[ -n "$runLast" ] || return 0
+		umount "$runLast" 2>/dev/null || umount -l "$runLast" || return 1
+		runTries=$((runTries + 1))
+	done
+	return 1
+}
+
 runTotal=0
 runFailed=0
 runSkipped=0
@@ -55,6 +75,12 @@ for runTest in "$@"; do
 		runFailed=$((runFailed + 1))
 		;;
 	esac
+	if ! runUnmountBelow "$TEST_TMPROOT"; then
+		printf 'FAIL  %s: Mounts unter %s bleiben bestehen\n' \
+			"${runTest##*/}" "$TEST_TMPROOT"
+		runFailed=$((runFailed + 1))
+		continue
+	fi
 	rm -rf "$TEST_TMPROOT"
 done
 

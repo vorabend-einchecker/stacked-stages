@@ -30,11 +30,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Shells installieren
-        run: sudo apt-get update && sudo apt-get install -y dash busybox squashfs-tools
+        run: sudo apt-get update && sudo apt-get install -y dash busybox squashfs-tools psmisc
       - name: Tests (${{ matrix.shell }})
         env:
           STST_SHELL: ${{ matrix.shell }}
         run: sh test/run.sh
+      # Mount-Tests (Loop, squashfs, overlay) brauchen root.
+      - name: Tests als root (${{ matrix.shell }})
+        run: sudo env STST_SHELL="${{ matrix.shell }}" sh test/run.sh
 
   test-alpine:
     runs-on: ubuntu-latest
@@ -47,6 +50,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tests in Alpine ${{ matrix.alpine }} (busybox)
         run: |
-          docker run --rm -v "$PWD:/src:ro" -w /src alpine:${{ matrix.alpine }} \
+          docker run --rm --privileged -v "$PWD:/src:ro" -w /src alpine:${{ matrix.alpine }} \
             sh -c 'apk add --no-cache squashfs-tools >/dev/null &&
               busybox | head -1 && STST_SHELL="busybox ash" sh test/run.sh'
