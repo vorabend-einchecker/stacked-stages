@@ -3,7 +3,7 @@ stst (Stacked Stages) – Designdokument
 ======================================
 
 :Status: Entwurf
-:Datum: 2026-12-10
+:Datum: 2026-12-11
 :Projekt: stacked-stages
 :Werkzeug: stst
 
@@ -186,7 +186,7 @@ Schichten
 
 ::
 
-   Deklaration      fstab  |  Kernel-Kommandozeile  |  /etc/stst/<name>.conf
+   Deklaration      fstab  |  Kernel-Kommandozeile  |  /etc/conf.d/stst[.<name>]
                         \            |                     /
    Frontends     mount.stst   stst-init   stst (CLI)   OpenRC-Service
                         \            |              |          /
@@ -509,8 +509,14 @@ Datenlayout im Store
 
 * Generationsnummern sind fünfstellig, dezimal und monoton (``max + 1``).
 * Generationen mit ``.part`` gelten nie als gültig.
-* ``gc`` behält ``keep`` Generationen und entfernt nie Ziele von
-  ``current``, ``previous``, ``valid`` oder ``pending``.
+* ``gc`` behält die ``keep`` neuesten versiegelten Generationen und
+  entfernt nie Ziele von ``current``, ``valid`` oder ``pending``.
+  ``previous`` schützt seine Generation nicht; wird sie entfernt, wird
+  auch der Zeiger entfernt.
+* Default ist ``keep=1``: In der Grundkonfiguration liegt kein alter
+  Stand herum. Sobald die neue Generation validiert ist (siehe
+  `Validierung`_), wird die vorige verworfen. Das Vorhalten älterer
+  Generationen ist eine bewusste Konfiguration.
 
 
 Transaktionen
@@ -532,7 +538,10 @@ Commit
 #. Upper verwerfen. Bei ``persist`` genügt es, dass ``base`` nicht mehr zu
    ``current`` passt; das Leeren erfolgt sofort oder spätestens beim
    nächsten Start.
-#. Hook ``postCommit``, ``gc``.
+#. Validierung gemäß ``validate=``; beim Default ``build`` wird ``valid``
+   sofort auf ``N`` gesetzt.
+#. Hook ``postCommit``; ``gc`` gemäß ``gc=`` (Default: nach jedem
+   Commit).
 
 Absturzanalyse
 --------------
@@ -603,8 +612,11 @@ zum Fortsetzen (``maint``) oder Verwerfen (``discard``) erhalten.
 Boot-Validierung und Fallback
 -----------------------------
 
-* Schlägt ``genMount current`` fehl, versucht der Kern ``valid``, dann
-  ``previous`` und protokolliert den Rückfall.
+* Schlägt ``genMount current`` fehl, gibt es **keinen automatischen
+  Rückfall**. stst meldet, welche Stufe gescheitert ist und welche
+  Generationen und Zeiger vorhanden sind; der Administrator entscheidet.
+  Konfigurierbare Reaktionen (``onmountfail=``) sind möglich, aber nicht
+  Default.
 * ``stst validate`` setzt ``valid`` auf ``current``. Es läuft spät im
   Boot (eigener OpenRC-Service im Default-Runlevel) oder manuell.
 * Root mit ``writable``-Store: ``stst-init`` zählt ``trial`` hoch,
@@ -612,6 +624,26 @@ Boot-Validierung und Fallback
   bootet ``valid``. ``validate`` setzt den Zähler zurück.
 * Root mit ``image``-Store: Fallback braucht den Bootloader
   (``ubootenv``) oder das Initramfs; spätere Ausbaustufe.
+
+
+Validierung
+-----------
+
+Validierung setzt ``valid`` auf eine Generation und gibt damit ältere
+Generationen für ``gc`` frei. Worin sie besteht, bestimmt der
+Einsatzfall über ``validate=``:
+
+``build`` (Default)
+   Erfolgreicher Bau, ``sync`` und Prüfung beim Seal genügen.
+``mount``
+   Erst ein erfolgreicher Mount validiert (zu klären).
+``manual``
+   Nur ``stst validate``.
+
+Offen ist, ob Validierung als Plugin ausgeführt werden kann, im
+Hintergrund laufen darf und welche Prüfung über ``unsquashfs -s`` hinaus
+sinnvoll ist (ein ``fsck`` für SquashFS gibt es nicht; eine vollständige
+Prüfung bedeutet, alle Daten zu lesen).
 
 
 Konsistenz beim Commit
@@ -657,7 +689,7 @@ fstab
 ::
 
    # <store>          <mountpoint>     <type>  <options>                                       <dump> <pass>
-   /store/usr-src     /usr/src         stst  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown,keep=2   0 0
+   /store/usr-src     /usr/src         stst  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown           0 0
    /store/var-lib     /var/lib         stst  name=var-lib,store=writable,upper=tmpfs,commit=manual,keep=3       0 0
    /dev/mmcblk0p3     /opt/data        stst  name=data,store=plain,upper=none,mode=sealed                       0 0
    /store/etc-app     /etc/app         stst  name=app,stages=tmpfs:delta:squashfs,checkpoint=shutdown,fold.max=8   0 0
@@ -681,7 +713,20 @@ fstab
 | ``commit``     | ``none``, ``manual``, ``shutdown``,        | ``manual``     | Auslöser für Commits                         |
 |                | ``idle``                                   |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``keep``       | Anzahl                                     | ``2``          | Aufzubewahrende Generationen für ``gc``      |
+| ``keep``       | Anzahl                                     | ``1``          | Aufzubewahrende Generationen für ``gc``      |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``gc``         | ``commit``, ``manual``                     | ``commit``     | ``gc`` nach jedem Commit oder nur manuell    |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``validate``   | ``build``, ``mount``, ``manual``           | ``build``      | Siehe `Validierung`_                         |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``lower``      | Pfad                                       | Mountpoint     | Wohin die Generation gemountet wird; siehe   |
+|                |                                            |                | `Mountpunkte und Notbetrieb`_                |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``upper.path`` | Pfad                                       | ``/run/stst/`` | Ort des Uppers; bei ``tmpfs`` legt stst dort |
+|                |                                            | ``<name>``     | einen eigenen tmpfs an                       |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``squashfs.``  | ``xz``, ``zstd``, ``gzip``, …              | siehe unten    | Kompressor für ``mksquashfs``                |
+| ``comp``       |                                            |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``clone``      | ``auto``, ``reflink``, ``hardlink``,       | ``auto``       | Klonverfahren für ``writable``               |
 |                | ``copy``                                   |                |                                              |
@@ -701,10 +746,35 @@ fstab
 | ``fold.max``   | Anzahl                                     | ``8``          | Fold wird fällig ab dieser Anzahl Deltas     |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 
-Optionen, die Leerzeichen oder Kommas brauchen (z. B. ``mksquashfs``-
-Parameter), sowie Hooks stehen nicht in der ``fstab``, sondern in
-``/etc/stst/<name>.conf``. Diese Datei ist ein POSIX-sh-Fragment mit
-Variablen und optionalen Hook-Funktionen.
+Kompressor-Defaults: Bei zwei Schichten immer ``xz``. Bei drei oder mehr
+Schichten ``zstd`` für Zwischenschichten und ``xz`` für die unterste.
+
+conf.d
+------
+
+Ein Stapel lässt sich vollständig in der ``fstab`` beschreiben (Pflicht
+für den Root-Stapel) oder vollständig bzw. teilweise in ``/etc/conf.d``:
+
+``/etc/conf.d/stst``
+   Allgemeine Werte für alle Stapel.
+``/etc/conf.d/stst.<name>``
+   Werte für einen Stapel; gleichzeitig die conf.d-Datei des
+   Multiplex-Services ``stst.<name>``.
+
+Beide sind POSIX-sh-Fragmente. Ein Schlüssel ``foo.bar`` der ``fstab``
+heißt dort ``STST_FOO_BAR``; Quelle und Mountpoint heißen
+``STST_SOURCE`` und ``STST_TARGET``. Optionen, die Leerzeichen oder Kommas
+brauchen (z. B. ``STST_SQUASHFS_OPTS``), stehen nur hier.
+
+Regeln:
+
+* Innerhalb von ``/etc/conf.d`` überschreibt das Spezielle das
+  Allgemeine: ``stst.<name>`` vor ``stst``.
+* Ein Schlüssel, der in der ``fstab`` und in ``stst.<name>`` steht, ist
+  ein Fehler, auch bei gleichem Wert.
+* Weitere Feinheiten (stapelspezifische Schlüssel in ``stst``, Verhältnis
+  ``fstab`` zu ``stst``) sind in Klärung.
+* Wofür Hook-Funktionen in conf.d dienen sollen, ist noch zu klären.
 
 Kernel-Kommandozeile (Root-Stapel)
 ----------------------------------
@@ -721,7 +791,7 @@ Kernel-Kommandozeile (Root-Stapel)
   (Kompatibilität mit ``init-overlay``).
 * ``stst.onerror=ro|init|shell|panic`` bestimmt die Fehlerpolitik.
 * Bei Root aus einer ``writable``- oder ``plain``-Generation kann
-  ``/etc/stst/root.conf`` aus der Generation selbst gelesen werden,
+  ``/etc/conf.d/stst.root`` aus der Generation selbst gelesen werden,
   bevor das Overlay entsteht. Die Konfiguration ist damit versioniert.
 
 Signaldateien
@@ -736,6 +806,34 @@ Signaldateien
 ``<store>/commit-requested``
    Fordert beim nächsten Shutdown einen Commit an, auch bei
    ``commit=manual``.
+
+
+Mountpunkte und Notbetrieb
+==========================
+
+Die Generation wird per Default **auf den Mountpoint selbst** gemountet,
+das Overlay mit ``lowerdir=<mountpoint>`` darüber. Scheitert das Overlay,
+ist am Mountpoint wenigstens die Generation read-only sichtbar, und das
+System kann „nach Hause humpeln“. Alle Laufzeitpfade sind konfigurierbar
+(``lower=``, ``upper.path=``).
+
+Der Aufbau läuft in Stufen; jede Stufe meldet Erfolg oder Fehler über die
+OpenRC-Funktionen ``ebegin``/``eend`` (eingerückt mit ``eindent``), und
+ein Fehler bricht den weiteren Aufbau ab:
+
+::
+
+   * Mounting kernel-src staged stack ...
+     * Generation 43 (read-only)                        [ ok ]
+     * Upper tmpfs at /run/stst/kernel-src              [ ok ]
+     * Overlay                                          [ ok ]
+
+Ein Aufbau muss manuell wiederholbar sein: Bereits erreichte Stufen werden
+erkannt und mit ``ok`` übergangen. Bleibt der Stapel read-only, ist das
+eine Warnung; der Stapel ist benutzbar.
+
+Außerhalb von ``openrc-run`` bindet das CLI die Funktionsbibliothek von
+OpenRC ein, sofern vorhanden, sonst eine schlichte Ersatzausgabe.
 
 
 Frontends
@@ -958,8 +1056,7 @@ Repository-Struktur
            stst-shutdown.initd
            stst-validate.initd
        examples/
-           kernel-src.conf
-           portage.conf
+           conf.d/stst.kernel-src
        test/
 
 Konventionen
@@ -971,13 +1068,14 @@ Konventionen
   Funktionen tragen Art und Plugin als Präfix, mit Unterstrich als
   Namensraum-Trenner: ``store_squashfs_genBuild``.
 * Variablen der Konfiguration in Großbuchstaben mit Präfix ``STST_``;
-  interne Variablen in camelCase, in Funktionen mit Plugin-Präfix, da
-  POSIX-sh kein ``local`` garantiert (busybox und dash unterstützen es;
-  Entscheidung siehe offene Punkte).
+  interne Variablen in camelCase. Funktionen verwenden ``local`` (nicht
+  POSIX, aber von busybox ash und dash unterstützt); das vermeidet
+  Überraschungen bei der Wartung.
 * Jeder Schritt, der Zustand im Store ändert, endet mit ``sync``.
 * Zeiger und Namen werden ausschließlich per ``rename`` umgesetzt; nie
   ``ln -f`` oder ``unlink`` plus ``link``.
-* ``mksquashfs`` immer mit ``-noappend``.
+* ``mksquashfs`` immer mit ``-noappend``; alles Weitere ist
+  konfigurierbar.
 
 Teststrategie
 -------------
@@ -997,11 +1095,13 @@ Ausbaustufen
 Fundament
 ---------
 
-* ``core.sh``, Dispatcher, Konfiguration aus ``/etc/stst/<name>.conf``.
+* ``core.sh``, Dispatcher, Konfiguration aus ``fstab`` und
+  ``/etc/conf.d/stst[.<name>]``.
 * Store ``squashfs`` mit Generationen, Zeiger ``symlink``, Upper
   ``tmpfs`` und ``none``.
-* CLI und OpenRC-Service ``stst``.
-* Erster Anwender: ``squash_kernel`` als ``/etc/stst/kernel-src.conf``.
+* CLI und Multiplex-Service ``stst.<name>``.
+* Signaldateien, ``gc``, ``validate=build``.
+* Erster Anwender: ``squash_kernel`` als ``/etc/conf.d/stst.kernel-src``.
 * Fehlerinjektion und Absturztests für den Commit.
 
 Root (RPi, Alpine)
@@ -1035,7 +1135,7 @@ Mehrstufige Stapel
 Integration
 -----------
 
-* ``mount.stst``, ``fstab``-Auswertung, ``uhelper``.
+* ``mount.stst``, ``uhelper``, Sammel-Service für ``fstab``-Zeilen.
 * Upper ``persist`` und ``zram``, Store ``erofs``.
 * Initramfs-Hook-Modus (initramfs-tools, dracut, Alpine).
 * Fold zwischen Delta-Schichten (Stapel mit mehr als drei Stufen).
@@ -1050,6 +1150,15 @@ Online-Betrieb
   ``ubootenv``.
 
 
+Migration
+=========
+
+Vorhandene SquashFS-Images der bisherigen Scripte lassen sich ohne neues
+Packen als Generation 1 übernehmen (Text folgt mit dem Fundament):
+Image nach ``<store>/gen/00001.sqfs`` verschieben, Zeiger ``current`` und
+``valid`` als relative Symlinks darauf anlegen.
+
+
 Offene Punkte und zu verifizierende Annahmen
 ============================================
 
@@ -1060,14 +1169,19 @@ Offene Punkte und zu verifizierende Annahmen
 * Reihenfolge ``killprocs`` und ``mount-ro`` im OpenRC-Shutdown-Runlevel
   auf Alpine und Gentoo.
 * ``mv -T`` und ``sync <datei>`` in der eingesetzten busybox-Version.
-* Verwendung von ``local`` in Shell-Funktionen (praktisch überall
-  vorhanden, aber nicht POSIX).
+* Ruft ``mount -o remount,ro`` (z. B. aus OpenRCs ``mount-ro``) einen
+  Helper ``mount.stst`` auf? Vermutlich nicht, da der Kernel den Typ
+  ``overlay`` meldet. Davon hängt ab, ob ein verweigerter Commit dort
+  nachgeholt werden kann oder nur in ``stst-shutdown``.
+* Belegter Teilbaum beim Stop mit ``commit=shutdown``: Fundament
+  verweigert und protokolliert.
+* Validierung: Plugin, Hintergrundlauf, manuelle Bestätigung, Prüfung
+  über ``unsquashfs -s`` hinaus.
+* Zweck von Hook-Funktionen in conf.d.
 * ``hardlink``-Klone im direkten ``maint``-Modus: zulassen mit Warnung,
   oder dort immer ``copy`` bzw. Overlay mit persistentem Upper erzwingen?
 * Root-Generationen auf dem RPi: Bootstrap-Verzeichnis auf einer
   Partition oder A/B-Partitionen mit ``tryboot``?
-* Umgang mit ``fuser``-Belegung beim Shutdown-Commit von Teilbäumen:
-  verschieben auf ``stst-shutdown`` oder verwerfen mit Protokoll?
 * Werden Kernel-Parameter mit Punkt (``stst.*``) wirklich nicht als
   Umgebungsvariablen an ``init`` übergeben? Unabhängig davon wird
   ``/proc/cmdline`` gelesen.
