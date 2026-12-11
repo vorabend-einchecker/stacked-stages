@@ -509,8 +509,12 @@ Datenlayout im Store
 
 * Generationsnummern sind fünfstellig, dezimal und monoton (``max + 1``).
 * Generationen mit ``.part`` gelten nie als gültig.
-* ``gc`` behält die ``keep`` neuesten versiegelten Generationen und
-  entfernt nie Ziele von ``current``, ``valid`` oder ``pending``.
+* ``gc`` behält ``current`` und die ``keep - 1`` nächstälteren
+  versiegelten Generationen und entfernt nie Ziele von ``current``,
+  ``valid`` oder ``pending``. Verwaiste Generationen, die neuer als
+  ``current`` sind (abgebrochener Commit), sowie ``.part``-Reste werden
+  immer entfernt. Ist ``current`` nicht auflösbar, entfernt ``gc`` nur
+  ``.part``-Reste.
   ``previous`` schützt seine Generation nicht; wird sie entfernt, wird
   auch der Zeiger entfernt.
 * Default ist ``keep=1``: In der Grundkonfiguration liegt kein alter
@@ -540,8 +544,8 @@ Commit
    nächsten Start.
 #. Validierung gemäß ``validate=``; beim Default ``build`` wird ``valid``
    sofort auf ``N`` gesetzt.
-#. Hook ``postCommit``; ``gc`` gemäß ``gc=`` (Default: nach jedem
-   Commit).
+#. Hook ``postCommit``; ``gc`` gemäß ``gc=`` (Default ``auto``: nach
+   jedem Commit und jeder Validierung).
 
 Absturzanalyse
 --------------
@@ -715,7 +719,8 @@ fstab
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``keep``       | Anzahl                                     | ``1``          | Aufzubewahrende Generationen für ``gc``      |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``gc``         | ``commit``, ``manual``                     | ``commit``     | ``gc`` nach jedem Commit oder nur manuell    |
+| ``gc``         | ``auto``, ``manual``                       | ``auto``       | ``gc`` nach jedem Commit und jeder           |
+|                |                                            |                | Validierung oder nur manuell                 |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``validate``   | ``build``, ``mount``, ``manual``           | ``build``      | Siehe `Validierung`_                         |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -1070,7 +1075,9 @@ Konventionen
 * Variablen der Konfiguration in Großbuchstaben mit Präfix ``STST_``;
   interne Variablen in camelCase. Funktionen verwenden ``local`` (nicht
   POSIX, aber von busybox ash und dash unterstützt); das vermeidet
-  Überraschungen bei der Wartung.
+  Überraschungen bei der Wartung. Daher prüft ``checkbashisms`` ohne
+  ``-p`` (Debian-Policy erlaubt ``local``), und ``shellcheck`` ignoriert
+  SC3043.
 * Jeder Schritt, der Zustand im Store ändert, endet mit ``sync``.
 * Zeiger und Namen werden ausschließlich per ``rename`` umgesetzt; nie
   ``ln -f`` oder ``unlink`` plus ``link``.
