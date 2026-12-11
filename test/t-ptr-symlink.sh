@@ -1,4 +1,6 @@
 # shellcheck shell=sh
+# storePlugin und ptrPlugin wertet der Kern aus.
+# shellcheck disable=SC2034
 #
 # lib/stst/ptr/symlink.sh: Setzen, Lesen, Entfernen, abgebrochene
 # Umsetzung.
@@ -7,9 +9,7 @@
 
 testLoadCore
 
-# shellcheck disable=SC2034 # vom Kern ausgewertet
 storePlugin=squashfs
-# shellcheck disable=SC2034
 ptrPlugin=symlink
 ptrStore=$(testTmpDir)
 
@@ -34,6 +34,27 @@ assertEq 00002 "$(ptrCall get "$ptrStore" current)" "Zeiger nach Abbruch"
 [ -L "$ptrStore/.current.tmp" ] || testFail "temporärer Symlink fehlt nach Abbruch"
 ptrCall clean "$ptrStore"
 [ -L "$ptrStore/.current.tmp" ] && testFail "clean entfernt temporären Symlink nicht"
+
+# Zeiger auf Verzeichnis-Generationen (spätere writable-Stores) brauchen
+# "mv -T"; ohne diese Option wird der Teil übersprungen.
+store_dirstore_caps() { echo writable; }
+store_dirstore_genRel() { printf 'gen/%s\n' "$1"; }
+ptrMvT=$(testTmpDir)
+: >"$ptrMvT/a"
+if mv -T "$ptrMvT/a" "$ptrMvT/b" 2>/dev/null; then
+	ptrDirStore=$(testTmpDir)
+	mkdir -p "$ptrDirStore/gen/00001" "$ptrDirStore/gen/00002"
+	storePlugin=dirstore
+	ptrCall set "$ptrDirStore" current 00001
+	ptrCall set "$ptrDirStore" current 00002
+	assertEq gen/00002 "$(readlink "$ptrDirStore/current")" \
+		"Umsetzen bei Verzeichnis-Ziel"
+	[ -e "$ptrDirStore/gen/00001/current" ] &&
+		testFail "Symlink wurde ins alte Ziel verschoben"
+	storePlugin=squashfs
+else
+	printf '  übersprungen: mv -T nicht verfügbar\n' >&2
+fi
 
 ptrCall del "$ptrStore" current
 [ -L "$ptrStore/current" ] && testFail "del entfernt den Zeiger nicht"

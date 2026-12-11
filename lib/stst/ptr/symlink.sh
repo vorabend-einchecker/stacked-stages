@@ -4,8 +4,14 @@
 #
 # Zeiger sind relative Symlinks im Store, z. B. current -> gen/00043.sqfs.
 # Umgesetzt wird ausschließlich per rename: neuer Symlink unter einem
-# temporären Namen, dann "mv -T" auf den Zeigernamen, dann sync. Den
-# relativen Pfad einer Generation liefert das Store-Plugin (genRel).
+# temporären Namen, dann mv auf den Zeigernamen, dann sync. Den relativen
+# Pfad einer Generation liefert das Store-Plugin (genRel).
+#
+# Zeigt der alte Zeiger auf ein Verzeichnis, würde mv den neuen Symlink
+# hineinverschieben; dann ist "mv -T" nötig. busybox kennt -T erst ab
+# einer neueren Version als in Alpine 3.12 (1.31). Für Image-Generationen
+# (Dateien) genügt ein einfaches mv, das per rename(2) den Symlink
+# selbst ersetzt.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -37,7 +43,11 @@ ptr_symlink_set() {
 	rm -f "$tmp" || return 1
 	ln -s "$rel" "$tmp" || return 1
 	faultPoint "ptrLink.$2"
-	mv -f -T "$tmp" "$1/$2" || return 1
+	if [ -d "$1/$2" ]; then
+		mv -f -T "$tmp" "$1/$2" || return 1
+	else
+		mv -f "$tmp" "$1/$2" || return 1
+	fi
 	sync
 }
 

@@ -43,7 +43,7 @@ coreDie() {
 # schlichte Ersatzausgabe (für Tests).
 
 # Die Ersatzfunktionen werden erst beim Aufruf definiert.
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 coreMsgFallback() {
 	coreMsgIndent=
 	ebegin() { printf '%s * %s ...\n' "$coreMsgIndent" "$*"; }
