@@ -1,0 +1,80 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh
+# Die Variablen wertet openrc-run aus.
+# shellcheck disable=SC2034,SC2119
+#
+# stst – Stacked Stages, Multiplex-Service für einen Stapel
+#
+# Installation als /etc/init.d/stst, je Stapel ein Symlink:
+#
+#   ln -s stst /etc/init.d/stst.kernel-src
+#   rc-update add stst.kernel-src boot
+#
+# Konfiguration in /etc/conf.d/stst (Vorgaben), /etc/conf.d/stst.<name>
+# und/oder der fstab-Zeile des Stapels (siehe doc/design.rst).
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+ststStack=${RC_SVCNAME#stst.}
+
+description="Staged stack ${ststStack}"
+extra_started_commands="commit discard"
+extra_commands="validate gc"
+description_commit="Commit the stack into a new generation and remount it"
+description_discard="Discard all changes and remount the current generation"
+description_validate="Set the valid pointer to the current generation"
+description_gc="Remove old generations and leftovers"
+
+depend() {
+	need localmount
+	after modules
+}
+
+STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
+# shellcheck source=../lib/stst/core.sh
+. "$STST_LIBDIR/core.sh"
+# shellcheck source=../lib/stst/stack.sh
+. "$STST_LIBDIR/stack.sh"
+# shellcheck source=../lib/stst/config.sh
+. "$STST_LIBDIR/config.sh"
+
+# ststSetup: Konfiguration des Stapels laden.
+ststSetup() {
+	ststProg=$RC_SVCNAME
+	if [ "$ststStack" = "$RC_SVCNAME" ]; then
+		eerror "Use a symlink like stst.<name> for each stack"
+		return 1
+	fi
+	coreMsgInit
+	configLoad "$ststStack" && stackSetup
+}
+
+start() {
+	ststSetup || return 1
+	stackMount
+}
+
+stop() {
+	ststSetup || return 1
+	stackUmount
+}
+
+commit() {
+	ststSetup || return 1
+	stackCommit
+}
+
+discard() {
+	ststSetup || return 1
+	stackUmount nocommit && stackMount
+}
+
+validate() {
+	ststSetup || return 1
+	coreValidate
+}
+
+gc() {
+	ststSetup || return 1
+	coreGc
+}

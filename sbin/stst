@@ -32,44 +32,157 @@ fi
 
 # shellcheck source=../lib/stst/core.sh
 . "$STST_LIBDIR/core.sh"
+# shellcheck source=../lib/stst/stack.sh
+. "$STST_LIBDIR/stack.sh"
+# shellcheck source=../lib/stst/config.sh
+. "$STST_LIBDIR/config.sh"
 
 cliUsage() {
-	cat <<EOF
-Aufruf: stst <kommando> [<stapel>]
+	cat <<USAGE
+Aufruf: stst <kommando> [<stapel>] [<optionen>]
 
-Kommandos (geplant, siehe doc/design.rst):
-  init, mount, umount, commit, checkpoint, discard, status,
-  maint, seal, validate, dump, gc
+Kommandos:
+  list                 Stapel aus fstab und /etc/conf.d auflisten
+  status <stapel>      Mount-Zustand, Zeiger, Generationen, Änderungen
+  init <stapel>        erste Generation aus dem vorhandenen Baum erzeugen
+  mount <stapel>       Stapel aufbauen (wiederholbar)
+  umount <stapel>      Stapel abbauen, Commit gemäß commit= und Signaldateien
+  commit <stapel> [--force]
+                       Commit im laufenden Betrieb, danach Neuaufbau
+  discard <stapel>     Änderungen verwerfen (Neuaufbau ohne Commit)
+  validate <stapel>    valid auf current setzen, danach gc gemäß gc=
+  gc <stapel>          Generationen und Reste aufräumen
+  version              Version ausgeben
+  help                 diese Hilfe
 
-  version    Version ausgeben
-  help       diese Hilfe
-EOF
+Geplant (siehe doc/design.rst): checkpoint, maint, seal, dump
+USAGE
+}
+
+# cliStack <name>: Konfiguration laden und übernehmen.
+cliStack() {
+	[ -n "${1:-}" ] || {
+		cliUsage >&2
+		coreDie "kein Stapel angegeben"
+	}
+	configLoad "$1" && stackSetup
+}
+
+# cliInit: erste Generation aus dem Baum am Mountpoint.
+cliInit() {
+	local rc
+	if corePtrGet current >/dev/null; then
+		eerror "$stackName already has a current generation"
+		return 1
+	fi
+	if stackOverlayGen >/dev/null || coreIsMountType "$stackLower" squashfs; then
+		eerror "$stackName is mounted, unmount it first"
+		return 1
+	fi
+	if [ ! -d "$stackTarget" ]; then
+		eerror "$stackTarget does not exist"
+		return 1
+	fi
+	einfo "Creating first generation of $stackName from $stackTarget"
+	eindent
+	mkdir -p "$stackStore" && coreCommit "$stackTarget"
+	rc=$?
+	eoutdent
+	[ $rc -eq 0 ] || return $rc
+	einfo "The tree below $stackTarget is unchanged; the mounted stack hides it."
+}
+
+cliPrint() {
+	printf '%-12s %s\n' "$1" "$2"
+}
+
+# cliStatus: Zustand eines Stapels.
+cliStatus() {
+	local gen p g
+	cliPrint stack "$stackName"
+	cliPrint target "$stackTarget"
+	cliPrint store "$stackStore ($storePlugin)"
+	if gen=$(stackOverlayGen); then
+		cliPrint mounted "generation $gen with upper $upperPlugin"
+		if upperCall isEmpty; then
+			cliPrint changes no
+		else
+			cliPrint changes yes
+		fi
+	elif coreIsMountType "$stackLower" squashfs; then
+		cliPrint mounted "generation only (read-only)"
+		cliPrint changes -
+	else
+		cliPrint mounted no
+		cliPrint changes -
+	fi
+	for p in current valid previous; do
+		if g=$(ptrCall get "$stackStore" "$p"); then
+			corePtrGet "$p" >/dev/null || g="$g (dangling)"
+		else
+			g=-
+		fi
+		cliPrint "$p" "$g"
+	done
+	cliPrint generations "$(storeCall genList | tr '\n' ' ')"
+	cliPrint leftovers "$(storeCall genParts | tr '\n' ' ')"
+	return 0
 }
 
 cliMain() {
-	cliCmd=${1:-help}
+	local cmd arg force
+	cmd=${1:-help}
 	[ $# -gt 0 ] && shift
-	case $cliCmd in
+	case $cmd in
 	help | -h | --help)
 		cliUsage
+		return 0
 		;;
 	version | --version)
 		printf 'stst %s\n' "$STST_VERSION"
+		return 0
 		;;
-	init | mount | umount | commit | checkpoint | discard | status | \
-		maint | seal | validate | dump | gc)
-		coreDie "Kommando '$cliCmd' ist noch nicht implementiert"
+	list)
+		configList
+		return
 		;;
+	checkpoint | maint | seal | dump)
+		coreDie "Kommando '$cmd' ist noch nicht implementiert"
+		;;
+	status | init | mount | umount | commit | discard | validate | gc) ;;
 	*)
 		cliUsage >&2
-		coreDie "unbekanntes Kommando: '$cliCmd'"
+		coreDie "unbekanntes Kommando: '$cmd'"
 		;;
+	esac
+
+	coreMsgInit
+	cliStack "${1:-}" || return 1
+	shift
+	force=
+	for arg in "$@"; do
+		case $cmd:$arg in
+		commit:--force) force=force ;;
+		*) coreDie "unbekannte Option für $cmd: '$arg'" ;;
+		esac
+	done
+
+	case $cmd in
+	status) cliStatus ;;
+	init) cliInit ;;
+	mount) stackMount ;;
+	umount) stackUmount ;;
+	commit) stackCommit ${force:+"$force"} ;;
+	discard) stackUmount nocommit && stackMount ;;
+	validate) coreValidate ;;
+	gc) coreGc ;;
 	esac
 }
 
 case $ststProg in
 stst)
 	cliMain "$@"
+	exit $?
 	;;
 mount.stst | umount.stst | stst-init)
 	coreDie "Frontend '$ststProg' ist noch nicht implementiert"

@@ -1191,9 +1191,41 @@ Migration
 =========
 
 Vorhandene SquashFS-Images der bisherigen Scripte lassen sich ohne neues
-Packen als Generation 1 übernehmen (Text folgt mit dem Fundament):
-Image nach ``<store>/gen/00001.sqfs`` verschieben, Zeiger ``current`` und
-``valid`` als relative Symlinks darauf anlegen.
+Packen als Generation 1 übernehmen. Beispiel ``squash_kernel`` mit
+``SQFS_DIRNAME=/var/cache/sqfs``:
+
+#. Alten Service stoppen; dabei wird ein letztes Mal committet::
+
+      rc-service squash_kernel stop
+      rc-update del squash_kernel boot
+
+#. Store anlegen und das Image übernehmen. ``kernel-src.sqfs`` ist ein
+   Hardlink auf ``kernel-src.current.sqfs``; übernommen wird der Inhalt,
+   der zuletzt gemountet war::
+
+      mkdir -p /var/cache/sqfs/kernel-src/gen
+      mv /var/cache/sqfs/kernel-src.sqfs /var/cache/sqfs/kernel-src/gen/00001.sqfs
+      cd /var/cache/sqfs/kernel-src
+      ln -s gen/00001.sqfs current
+      ln -s gen/00001.sqfs valid
+      sync
+
+#. Prüfen und Reste entfernen::
+
+      unsquashfs -s gen/00001.sqfs
+      rm -f /var/cache/sqfs/kernel-src.current.sqfs /var/cache/sqfs/kernel-src.old.sqfs
+
+#. Konfiguration nach dem Muster ``examples/conf.d/stst.kernel-src``,
+   Service einrichten und starten::
+
+      ln -s stst /etc/init.d/stst.kernel-src
+      rc-update add stst.kernel-src boot
+      rc-service stst.kernel-src start
+      stst status kernel-src
+
+Ohne vorhandenes Image erzeugt ``stst init <stapel>`` die erste
+Generation aus dem Baum am Mountpoint. Anders als ``squash_kernel`` leert
+``init`` den Baum darunter nicht; der gemountete Stapel verdeckt ihn.
 
 
 Offene Punkte und zu verifizierende Annahmen

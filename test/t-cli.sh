@@ -22,7 +22,8 @@ esac
 assertStatus 0 "help" runStst help
 assertStatus 0 "ohne Argumente" runStst
 assertStatus 1 "unbekanntes Kommando" runStst gibtsnicht
-assertStatus 1 "geplantes Kommando" runStst commit
+assertStatus 1 "geplantes Kommando" runStst checkpoint
+assertStatus 1 "Kommando ohne Stapel" runStst status
 
 # Aufrufnamen über Symlinks auf dasselbe Script.
 cliDir=$(testTmpDir)

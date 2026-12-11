@@ -7,8 +7,11 @@ with optional compression and optional speedup.*
 
 .. note::
 
-   **Status: early design phase.** Nothing here is usable yet. The design
-   document is written in German: `doc/design.rst <doc/design.rst>`_.
+   **Status: early development.** The first stage ("Fundament") covers
+   SquashFS generations with a tmpfs upper for subtrees such as
+   ``/usr/src``, managed by OpenRC. The root filesystem is not supported
+   yet. The design document is written in German:
+   `doc/design.rst <doc/design.rst>`_.
 
 Idea
 ====
@@ -49,12 +52,29 @@ Repository layout
    lib/stst/     core library and plugins (store/, upper/, ptr/)
    test/         test runner and tests
 
+Installation and use
+====================
+
+::
+
+   make install                      # /sbin/stst, /usr/lib/stst, /etc/init.d/stst
+   cp examples/conf.d/stst.kernel-src /etc/conf.d/
+   ln -s stst /etc/init.d/stst.kernel-src
+   stst init kernel-src              # first generation from /usr/src
+   rc-service stst.kernel-src start
+   stst status kernel-src
+   rc-service stst.kernel-src commit # or: stst commit kernel-src
+
+A stack is configured in ``/etc/conf.d/stst.<name>`` or as an ``stst``
+line in ``/etc/fstab``; ``/etc/conf.d/stst`` holds defaults.
+
 Running the tests
 =================
 
 ::
 
    sh test/run.sh                          # with /bin/sh
+   sudo sh test/run.sh                     # including mount tests
    STST_SHELL=dash sh test/run.sh
    STST_SHELL="busybox ash" sh test/run.sh
 
