@@ -55,8 +55,8 @@ store_squashfs_genParts() {
 
 # store_squashfs_genBuild <sicht> <gen>
 #
-# Baut das Image unter dem Arbeitsnamen. Die Ausgabe von mksquashfs
-# landet auf stderr, damit stdout frei bleibt.
+# Baut das Image unter dem Arbeitsnamen. Die Statistik von mksquashfs
+# (stdout) wird verworfen, Fehlermeldungen (stderr) bleiben sichtbar.
 store_squashfs_genBuild() {
 	local part
 	part=$stackStore/gen/$2.sqfs.part
@@ -69,7 +69,7 @@ store_squashfs_genBuild() {
 	# STST_SQUASHFS_OPTS wird absichtlich in Wörter zerlegt.
 	# shellcheck disable=SC2086
 	mksquashfs "$1" "$part" -noappend -no-progress \
-		-comp "${STST_SQUASHFS_COMP:-xz}" ${STST_SQUASHFS_OPTS:-} >&2 ||
+		-comp "${STST_SQUASHFS_COMP:-xz}" ${STST_SQUASHFS_OPTS:-} >/dev/null ||
 		return 1
 	faultPoint genBuild
 	chmod a-x "$part"

@@ -323,3 +323,37 @@ coreGc() {
 	fi
 	eend $rc
 }
+
+# --- Mount-Tabelle ------------------------------------------------------
+#
+# Auswertung von /proc/self/mountinfo. Mountpoints mit Leerzeichen
+# (dort als \040 kodiert) werden nicht unterstützt.
+
+# coreMountsAt <pfad>
+#
+# Gibt für jeden Mount an <pfad> eine Zeile "<typ> <quelle>" aus, in der
+# Reihenfolge der Mount-Tabelle (unterster zuerst).
+coreMountsAt() {
+	local id parent dev root mp opts rest tail src
+	while read -r id parent dev root mp opts rest; do
+		[ "$mp" = "$1" ] || continue
+		case $rest in
+		'- '*) tail=${rest#- } ;;
+		*) tail=${rest#* - } ;;
+		esac
+		src=${tail#* }
+		printf '%s %s\n' "${tail%% *}" "${src%% *}"
+	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
+}
+
+# coreTopMount <pfad>: oberster Mount an <pfad> als "<typ> <quelle>".
+coreTopMount() {
+	coreMountsAt "$1" | tail -n 1
+}
+
+# coreIsMountType <pfad> <typ>: Ist der oberste Mount an <pfad> vom Typ?
+coreIsMountType() {
+	local top
+	top=$(coreTopMount "$1")
+	[ "${top%% *}" = "$2" ]
+}
