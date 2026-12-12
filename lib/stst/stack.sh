@@ -69,6 +69,105 @@ stackSetup() {
 	return 0
 }
 
+# --- Runtime record -----------------------------------------------------
+#
+# <run>/<name>/stack holds the definition the stack was mounted with
+# (doc/design.rst, "Laufzeitdatensatz"). Later operations on the mounted
+# stack use it, because the configuration may already describe the next
+# boot.
+
+# stackRecordFile [<name>]: path of the record.
+stackRecordFile() {
+	printf '%s/%s/stack\n' "${STST_RUN:-/run/stst}" "${1:-$stackName}"
+}
+
+# stackRecordWrite: write the record of the current stack.
+stackRecordWrite() {
+	mkdir -p "$stackRun" || return 1
+	printf 'world=%s\nsource=%s\ntarget=%s\noptions=%s\nfstab=%s\n' \
+		"${STST_WORLD:-mount}" "$stackStore" "$stackTarget" \
+		"${STST_OPTIONS:-}" "${STST_FSTAB_OPTS:-}" >"$stackRun/stack.tmp" &&
+		mv -f "$stackRun/stack.tmp" "$stackRun/stack"
+}
+
+# stackRecordRead <file>: load a record; the definition is parsed again.
+stackRecordRead() {
+	local line world src tgt opts fstab
+	[ -r "$1" ] || return 1
+	while IFS= read -r line; do
+		case $line in
+		world=*) world=${line#world=} ;;
+		source=*) src=${line#source=} ;;
+		target=*) tgt=${line#target=} ;;
+		options=*) opts=${line#options=} ;;
+		fstab=*) fstab=${line#fstab=} ;;
+		esac
+	done <"$1"
+	configParse "${src:-}" "${tgt:-}" "${opts:-}" || return 1
+	STST_WORLD=${world:-mount}
+	STST_FSTAB_OPTS=${fstab:-}
+}
+
+# stackFindMounted <name>: print the mount point of the overlay of a
+# mounted stack, found by its source stst:<name>@<gen> in mountinfo.
+stackFindMounted() {
+	local id parent dev root mp opts rest tail src
+	while read -r id parent dev root mp opts rest; do
+		case $rest in
+		'- '*) tail=${rest#- } ;;
+		*) tail=${rest#* - } ;;
+		esac
+		[ "${tail%% *}" = overlay ] || continue
+		src=${tail#* }
+		src=${src%% *}
+		case $src in
+		"stst:$1@"*)
+			printf '%s\n' "$mp"
+			return 0
+			;;
+		esac
+	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
+	return 1
+}
+
+# stackMountedNames: names of all stacks mounted with an overlay.
+stackMountedNames() {
+	local id parent dev root mp opts rest tail src
+	while read -r id parent dev root mp opts rest; do
+		case $rest in
+		'- '*) tail=${rest#- } ;;
+		*) tail=${rest#* - } ;;
+		esac
+		[ "${tail%% *}" = overlay ] || continue
+		src=${tail#* }
+		src=${src%% *}
+		case $src in
+		stst:*@*)
+			src=${src#stst:}
+			printf '%s\n' "${src%@*}"
+			;;
+		esac
+	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
+}
+
+# stackEnsureRun
+#
+# Without an initramfs, nothing is mounted at /run before OpenRC starts.
+# If the run directory lies below /run and /run is not a mount point,
+# mount a tmpfs there (mode=0755, nosuid, nodev, STST_RUNSIZE, default
+# 128m). The whole system uses it afterwards.
+stackEnsureRun() {
+	case ${STST_RUN:-/run/stst}/ in
+	/run/*) ;;
+	*) return 0 ;;
+	esac
+	[ -n "$(coreMountsAt /run)" ] && return 0
+	ebegin "Mounting tmpfs at /run"
+	mkdir -p /run &&
+		mount -t tmpfs -o "mode=0755,nosuid,nodev,size=${STST_RUNSIZE:-128m}" run /run
+	eend $?
+}
+
 # stackSource <gen>: source of the overlay, self-describing in mountinfo.
 stackSource() {
 	printf 'stst:%s@%s\n' "$stackName" "$1"
@@ -139,8 +238,19 @@ stackMount() {
 	local rc
 	einfo "Mounting $stackName staged stack at $stackTarget"
 	eindent
+	stackEnsureRun || {
+		eoutdent
+		return 1
+	}
 	stackMountSteps
 	rc=$?
+	# The record is written whenever the generation is mounted, also in
+	# degraded mode, so that later operations find the definition.
+	if stackGenMounted "$(corePtrGet current 2>/dev/null)" 2>/dev/null; then
+		ebegin "Runtime record $stackRun/stack"
+		stackRecordWrite
+		eend $? || rc=1
+	fi
 	eoutdent
 	return $rc
 }
@@ -202,7 +312,7 @@ stackMountSteps() {
 "*}
 	work=${dirs#*"
 "}
-	mount -t overlay -o "lowerdir=$stackLower,upperdir=$upper,workdir=$work,redirect_dir=off,metacopy=off,index=off${STST_OVL_OPTS:+,$STST_OVL_OPTS}" \
+	mount -t overlay -o "lowerdir=$stackLower,upperdir=$upper,workdir=$work,redirect_dir=off,metacopy=off,index=off${STST_OVL_OPTS:+,$(coreListCommas "$STST_OVL_OPTS")}" \
 		"$(stackSource "$gen")" "$stackTarget"
 	eend $? || {
 		stackDegraded "Overlay failed"
@@ -303,6 +413,7 @@ stackUmountSteps() {
 		umount "$stackLower"
 	fi
 	eend $? || return 1
+	rm -f "$stackRun/stack"
 	rmdir "$stackRun" 2>/dev/null
 	return 0
 }
@@ -322,4 +433,107 @@ stackCommit() {
 	# Nothing committed: the mounted generation is still current.
 	[ "$(stackOverlayGen)" = "$(corePtrGet current)" ] && return 0
 	stackUmount nocommit && stackMount
+}
+
+# --- Operations shared by the command stst and the OpenRC service -------
+
+# stackMountsBelow <path>: are there mounts below <path>?
+stackMountsBelow() {
+	local id parent dev root mp rest
+	while read -r id parent dev root mp rest; do
+		case $mp in
+		"$1"/*) return 0 ;;
+		esac
+	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
+	return 1
+}
+
+# stackClearTree <path>: remove the content of <path>, keep <path> itself.
+stackClearTree() {
+	local f
+	for f in "$1"/* "$1"/.*; do
+		case ${f##*/} in
+		'.' | '..') continue ;;
+		esac
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		rm -rf "$f" || return 1
+	done
+	sync
+}
+
+# stackInit [clear]: first generation from the tree at the mount point.
+stackInit() {
+	local rc
+	if corePtrGet current >/dev/null; then
+		eerror "$stackName already has a current generation"
+		return 1
+	fi
+	if stackOverlayGen >/dev/null || coreIsMountType "$stackLower" squashfs; then
+		eerror "$stackName is mounted, unmount it first"
+		return 1
+	fi
+	if [ ! -d "$stackTarget" ]; then
+		eerror "$stackTarget does not exist"
+		return 1
+	fi
+	# rm -rf must not reach into other file systems below the tree.
+	if [ "${1:-}" = clear ] && stackMountsBelow "$stackTarget"; then
+		eerror "There are mounts below $stackTarget, refusing to clear it"
+		return 1
+	fi
+	einfo "Creating first generation of $stackName from $stackTarget"
+	eindent
+	mkdir -p "$stackStore" && coreCommit "$stackTarget"
+	rc=$?
+	if [ $rc -eq 0 ] && [ "${1:-}" = clear ]; then
+		ebegin "Clearing $stackTarget"
+		stackClearTree "$stackTarget"
+		eend $?
+		rc=$?
+	fi
+	eoutdent
+	[ $rc -eq 0 ] || return $rc
+	if [ "${1:-}" != clear ]; then
+		einfo "The tree below $stackTarget is unchanged; the mounted stack hides it."
+	fi
+	return 0
+}
+
+stackPrint() {
+	printf '%-12s %s\n' "$1" "$2"
+}
+
+# stackInfo: state of the stack.
+stackInfo() {
+	local gen p g
+	stackPrint stack "$stackName"
+	stackPrint world "${STST_WORLD:-mount}"
+	stackPrint source "$stackStore ($storePlugin)"
+	stackPrint target "$stackTarget"
+	stackPrint options "${STST_OPTIONS:-}"
+	if gen=$(stackOverlayGen); then
+		stackPrint mounted "generation $gen with upper $upperPlugin"
+		if upperCall isEmpty; then
+			stackPrint changes no
+		else
+			stackPrint changes yes
+		fi
+	elif coreIsMountType "$stackLower" squashfs; then
+		stackPrint mounted "generation only (read-only)"
+		stackPrint changes -
+	else
+		stackPrint mounted no
+		stackPrint changes -
+	fi
+	for p in current valid previous; do
+		if g=$(ptrCall get "$stackStore" "$p"); then
+			corePtrGet "$p" >/dev/null || g="$g (dangling)"
+		else
+			g=-
+		fi
+		stackPrint "$p" "$g"
+	done
+	stackPrint generations "$(storeCall genList | tr '\n' ' ')"
+	stackPrint leftovers "$(storeCall genParts | tr '\n' ' ')"
+	return 0
 }

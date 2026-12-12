@@ -270,7 +270,13 @@ Fehlt beim Mount ein tmpfs unter ``/run`` (Boot ohne Initramfs,
 ``stst.runsize=`` auf der Kernel-Kommandozeile. Danach nutzt das ganze
 System diesen tmpfs; OpenRC übernimmt einen vorhandenen ``/run``-Mount
 (zu verifizieren, siehe `Offene Punkte und zu verifizierende
-Annahmen`_). Der Ort ist mit ``STST_RUN`` bzw. ``run=`` konfigurierbar.
+Annahmen`_).
+
+Das Laufzeitverzeichnis (Default ``/run/stst``) ist eine **globale**
+Einstellung (``STST_RUN`` in der Umgebung, ``rc.conf`` oder
+``/etc/conf.d/stst``), keine Option eines Stapels: Es muss bekannt
+sein, bevor feststeht, um welchen Stapel es geht, sonst ließe sich der
+Datensatz eines Stapels ohne ``fstab``-Zeile nicht finden.
 
 Modi
 ----
@@ -809,9 +815,6 @@ fstab
 | ``hookdir``    | Pfad                                       | ``/etc/stst/`` | Verzeichnis der Datei-Hooks (siehe `Hooks`_) |
 |                |                                            | ``hooks``      |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``run``        | Pfad                                       | ``/run/stst``  | Laufzeitverzeichnis (Datensatz, Upper,       |
-|                |                                            |                | Signaldateien)                               |
-+----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``clone``      | ``auto``, ``reflink``, ``hardlink``,       | ``auto``       | Klonverfahren für ``writable``               |
 |                | ``copy``                                   |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -1334,8 +1337,8 @@ Fundament
   ``/etc/conf.d/stst[.<name>]`` mit Herkunftsprüfung.
 * Umbau auf die zwei Welten (siehe `Zwei Welten`_): Optionsstring als
   einziges Definitionsformat, Listenwerte mit ``|``, Laufzeitdatensatz,
-  conf.d nach OpenRC, Init-Script als Bedienwerkzeug der OpenRC-Welt,
-  Kommando ``info``.
+  conf.d nach OpenRC, Init-Script als Bedienwerkzeug der OpenRC-Welt mit
+  Zusatzkommandos, ``mount.stst`` und ``umount.stst``, Kommando ``info``.
 * Store ``squashfs`` mit Generationen, Zeiger ``symlink``, Upper
   ``tmpfs`` und ``none``.
 * CLI und Multiplex-Service ``stst.<name>``.
@@ -1348,8 +1351,7 @@ Root (RPi, Alpine)
 
 Folgt auf das Fundament, nutzt dieselbe Bibliothek.
 
-* ``mount.stst`` (Voraussetzung für die Mount-Welt) und
-  ``stst-shutdown``.
+* ``stst-shutdown``.
 * tmpfs unter ``/run`` anlegen, falls er fehlt.
 * Store ``plain`` (ersetzt ``mnt.system.rw`` und das Verhalten von
   ``init-overlay``).

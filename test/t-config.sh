@@ -1,9 +1,9 @@
 # shellcheck shell=sh
-# STST_* is evaluated or set by configLoad.
+# STST_* is set by the functions under test.
 # shellcheck disable=SC2034,SC2154
 #
-# lib/stst/config.sh: fstab, /etc/conf.d/stst, /etc/conf.d/stst.<name>,
-# defaults, specialisation and keys set twice.
+# lib/stst/config.sh: option string parser, fstab, OpenRC environment
+# (rc.conf and conf.d), list values.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -12,125 +12,154 @@ testLoadCore
 cfgDir=$(testTmpDir)
 STST_CONFDIR=$cfgDir/conf.d
 STST_FSTAB=$cfgDir/fstab
+STST_RCCONF=$cfgDir/rc.conf
 mkdir -p "$STST_CONFDIR"
+: >"$STST_FSTAB"
 
 cfgQuiet() {
 	"$@" >/dev/null 2>&1
 }
 
-# --- fstab only --------------------------------------------------------
+# --- configParse -------------------------------------------------------
+
+configParse /store/ks /usr/src 'rw,store=squashfs,upper.opts=size=64m|mode=0700,ovl.opts=xino=off|uuid=off,noauto,x-foo=1,squashfs.opts=-b|1M'
+assertEq usr-src "$STST_NAME" "name derived from the mount point"
+assertEq /store/ks "$STST_SOURCE" "source"
+assertEq /usr/src "$STST_TARGET" "target"
+assertEq squashfs "$STST_STORE" "store"
+assertEq "size=64m|mode=0700" "$STST_UPPER_OPTS" "list value kept"
+assertEq "xino=off|uuid=off" "$STST_OVL_OPTS" "ovl.opts"
+assertEq "" "$STST_COMMIT" "unset is empty"
+assertEq "name=usr-src,store=squashfs,upper.opts=size=64m|mode=0700,squashfs.opts=-b|1M,ovl.opts=xino=off|uuid=off" \
+	"$STST_OPTIONS" "normalised option string"
+
+configParse /s / 'store=squashfs'
+assertEq root "$STST_NAME" "name of /"
+configParse /s /x 'name=kernel-src,store=squashfs'
+assertEq kernel-src "$STST_NAME" "explicit name"
+
+assertStatus 1 "unknown option" cfgQuiet configParse /s /x 'store=squashfs,doesnotexist=1'
+assertStatus 1 "option given twice" cfgQuiet configParse /s /x 'store=squashfs,store=erofs'
+assertStatus 1 "option of a later stage" cfgQuiet configParse /s /x 'stages=tmpfs:delta:squashfs'
+assertStatus 1 "invalid name" cfgQuiet configParse /s /x 'name=Upper'
+assertStatus 1 "escaped source" cfgQuiet configParse '/s\040x' /x 'store=squashfs'
+
+# configParse resets earlier values.
+configParse /s /x 'store=squashfs,keep=3'
+configParse /s /x 'store=squashfs'
+assertEq "" "$STST_KEEP" "values do not survive the next parse"
+
+# List helpers.
+assertEq "-b 1M -x" "$(coreListWords '-b|1M|-x')" "coreListWords"
+assertEq "size=1m,mode=0700" "$(coreListCommas 'size=1m|mode=0700')" "coreListCommas"
+
+# --- fstab -------------------------------------------------------------
 
 cat >"$STST_FSTAB" <<'EOT'
 # comment
-/dev/sda1  /           ext4  defaults  0 1
-/store/ks  /usr/src    stst  name=kernel-src,store=squashfs,upper.size=64m,ovl.xino=off,ovl.uuid=off,noauto,x-foo=1 0 0
-/store/vl  /var/lib/foo stst store=squashfs,commit=shutdown 0 0
+/dev/sda1  /             ext4  defaults  0 1
+/store/ks  /usr/src      stst  name=kernel-src,store=squashfs,commit=shutdown 0 0
+/store/vl  /var/lib/foo  stst  store=squashfs 0 0
+/store/sv  /opt/svc      stst  name=svc,store=squashfs,noauto 0 0
 EOT
 
-assertStatus 0 "load fstab stack" cfgQuiet configLoad kernel-src
-configLoad kernel-src >/dev/null 2>&1
-assertEq kernel-src "$STST_NAME" "name"
-assertEq /store/ks "$STST_SOURCE" "source from fstab"
+configFromFstab kernel-src >/dev/null 2>&1 || testFail "fstab by name"
 assertEq /usr/src "$STST_TARGET" "target from fstab"
-assertEq squashfs "$STST_STORE" "store"
-assertEq 64m "$STST_UPPER_SIZE" "upper.size"
-assertEq "xino=off,uuid=off" "$STST_OVL_OPTS" "ovl.*"
-assertEq "" "$STST_COMMIT" "unset is empty"
-
-configLoad var-lib-foo >/dev/null 2>&1 || testFail "name from mount point"
 assertEq shutdown "$STST_COMMIT" "commit from fstab"
+assertEq fstab "$STST_WORLD" "world fstab"
+assertEq "name=kernel-src,store=squashfs,commit=shutdown" "$STST_FSTAB_OPTS" "raw fstab options"
 
-assertEq "kernel-src var-lib-foo" "$(configList | tr '\n' ' ' | sed 's/ $//')" "configList"
+configFromFstab /var/lib/foo >/dev/null 2>&1 || testFail "fstab by mount point"
+assertEq var-lib-foo "$STST_NAME" "name derived in fstab"
+assertStatus 1 "unknown fstab stack" cfgQuiet configFromFstab doesnotexist
 
-# The environment does not leak through.
-STST_KEEP=7
-configLoad kernel-src >/dev/null 2>&1
-assertEq "" "$STST_KEEP" "environment value is overwritten"
+assertEq "kernel-src svc var-lib-foo" "$(configList | tr '\n' ' ' | sed 's/ $//')" "configList"
 
-# --- general defaults and specialisation -------------------------------
+# --- OpenRC environment ------------------------------------------------
 
+# cfgEnv <name> <command>...: emulate openrc-run in a subshell.
+cfgEnv() {
+	(
+		cfgName=$1
+		shift
+		configSourceOpenrc "$cfgName" || exit 1
+		"$@"
+	)
+}
+
+cat >"$STST_RCCONF" <<'EOT'
+STST_KEEP=5
+STST_COMMIT=manual
+EOT
 cat >"$STST_CONFDIR/stst" <<'EOT'
 STST_COMMIT=shutdown
-STST_UPPER=tmpfs
-STST_KEEP=1
-STST_KEEP_kernel_src=3
+STST_UPPER_OPTS='size=1g'
+STST_UPPER_OPTS_data='size=2g|mode=0700'
 EOT
-cat >"$STST_CONFDIR/stst.kernel-src" <<'EOT'
-STST_UPPER=none
-STST_SQUASHFS_OPTS="-b 1M -no-xattrs"
-EOT
-assertStatus 0 "conf.d and fstab" cfgQuiet configLoad kernel-src
-configLoad kernel-src >/dev/null 2>&1
-assertEq shutdown "$STST_COMMIT" "general default"
-assertEq none "$STST_UPPER" "stst.<name> specialises"
-assertEq 3 "$STST_KEEP" "stack-specific key in stst"
-assertEq "-b 1M -no-xattrs" "$STST_SQUASHFS_OPTS" "value with spaces"
-
-configLoad var-lib-foo >/dev/null 2>&1
-assertEq 1 "$STST_KEEP" "default for another stack"
-assertEq tmpfs "$STST_UPPER" "upper default for another stack"
-
-# fstab specialises a general default.
-printf 'STST_STORE=erofs\n' >>"$STST_CONFDIR/stst"
-configLoad kernel-src >/dev/null 2>&1
-assertEq squashfs "$STST_STORE" "fstab over general default"
-
-# --- keys set by more than one specific source -------------------------
-
-printf 'STST_UPPER_SIZE=128m\n' >>"$STST_CONFDIR/stst.kernel-src"
-assertStatus 1 "fstab and stst.<name>" cfgQuiet configLoad kernel-src
-cfgMsg=$(configLoad kernel-src 2>&1)
-case $cfgMsg in
-*UPPER_SIZE*stst.kernel-src*fstab*) ;;
-*) testFail "message does not name key and sources: $cfgMsg" ;;
-esac
-sed -i '/UPPER_SIZE/d' "$STST_CONFDIR/stst.kernel-src"
-
-# Equal values are an error as well.
-printf 'STST_UPPER_SIZE=64m\n' >>"$STST_CONFDIR/stst.kernel-src"
-assertStatus 1 "same value twice" cfgQuiet configLoad kernel-src
-sed -i '/UPPER_SIZE/d' "$STST_CONFDIR/stst.kernel-src"
-
-printf 'STST_UPPER_kernel_src=zram\n' >>"$STST_CONFDIR/stst"
-assertStatus 1 "stst (specific) and stst.<name>" cfgQuiet configLoad kernel-src
-sed -i '/UPPER_kernel_src/d' "$STST_CONFDIR/stst"
-
-printf 'STST_STORE_kernel_src=erofs\n' >>"$STST_CONFDIR/stst"
-assertStatus 1 "stst (specific) and fstab" cfgQuiet configLoad kernel-src
-sed -i '/STORE_kernel_src/d' "$STST_CONFDIR/stst"
-
-printf 'STST_COMMIT_kernel_src=manual\nSTST_COMMIT=manual\n' >>"$STST_CONFDIR/stst.kernel-src"
-assertStatus 1 "both forms in stst.<name>" cfgQuiet configLoad kernel-src
-sed -i '/COMMIT/d' "$STST_CONFDIR/stst.kernel-src"
-assertStatus 0 "after cleanup" cfgQuiet configLoad kernel-src
-
-# --- conf.d only -------------------------------------------------------
-
 cat >"$STST_CONFDIR/stst.data" <<'EOT'
 STST_SOURCE=/store/data
 STST_TARGET=/opt/data
 STST_STORE=squashfs
 EOT
-configLoad data >/dev/null 2>&1 || testFail "conf.d stack"
-assertEq /opt/data "$STST_TARGET" "target from conf.d"
-case $(configList) in
-*data*) ;;
-*) testFail "configList does not know conf.d stacks" ;;
+
+# cfgShow <name> <variable>...: values after configFromEnv, separated by "/".
+cfgShow() {
+	cfgShowName=$1
+	shift
+	configFromEnv "$cfgShowName" >/dev/null 2>&1 || return 1
+	for cfgShowVar in "$@"; do
+		eval "printf '%s/' \"\${$cfgShowVar-}\""
+	done
+}
+
+assertStatus 0 "service stack from conf.d" cfgQuiet cfgEnv data configFromEnv data
+cfgOut=$(cfgEnv data cfgShow data STST_OPTIONS STST_WORLD)
+assertEq "name=data,store=squashfs,upper.opts=size=2g|mode=0700,commit=shutdown,keep=5/openrc/" \
+	"$cfgOut" "rc.conf < conf.d/stst < specific key"
+
+# Missing source or target.
+cat >"$STST_CONFDIR/stst.half" <<'EOT'
+STST_STORE=squashfs
+EOT
+assertStatus 1 "service stack without source" cfgQuiet cfgEnv half configFromEnv half
+
+# Commas are not allowed in environment values.
+cat >"$STST_CONFDIR/stst.comma" <<'EOT'
+STST_SOURCE=/s
+STST_TARGET=/c
+STST_STORE=squashfs
+STST_OVL_OPTS='xino=off,uuid=off'
+EOT
+assertStatus 1 "comma in environment value" cfgQuiet cfgEnv comma configFromEnv comma
+
+# Unknown STST_* variables are reported.
+cat >"$STST_CONFDIR/stst.typo" <<'EOT'
+STST_SOURCE=/s
+STST_TARGET=/t
+STST_STORE=squashfs
+STST_UPPPER=tmpfs
+EOT
+cfgMsg=$(cfgEnv typo configFromEnv typo 2>&1)
+case $cfgMsg in
+*STST_UPPPER*) ;;
+*) testFail "unknown variable not reported: $cfgMsg" ;;
 esac
 
-# --- error cases -------------------------------------------------------
+# Service stack completing a noauto fstab line: fstab keys apply,
+# conf.d fills the rest.
+cat >"$STST_CONFDIR/stst.svc" <<'EOT'
+STST_STORE=erofs
+STST_KEEP=2
+EOT
+cfgOut=$(cfgEnv svc cfgShow svc STST_SOURCE STST_TARGET STST_STORE STST_KEEP)
+assertEq "/store/sv//opt/svc/squashfs/2/" "$cfgOut" "noauto line completed by conf.d"
 
-assertStatus 1 "unknown stack" cfgQuiet configLoad doesnotexist
-assertStatus 1 "invalid name" cfgQuiet configLoad Upper
-assertStatus 1 "name with slash" cfgQuiet configLoad a/b
+# A stack mounted from fstab without noauto is not a service stack.
+printf 'STST_KEEP=2\n' >"$STST_CONFDIR/stst.kernel-src"
+assertStatus 1 "service for an fstab stack without noauto" \
+	cfgQuiet cfgEnv kernel-src configFromEnv kernel-src
+rm -f "$STST_CONFDIR/stst.kernel-src"
 
-printf '/s /x stst name=x,store=squashfs,doesnotexist=1 0 0\n' >>"$STST_FSTAB"
-assertStatus 1 "unknown fstab option" cfgQuiet configLoad x
-printf '/s /y stst name=y,stages=tmpfs:delta:squashfs 0 0\n' >>"$STST_FSTAB"
-assertStatus 1 "option not supported yet" cfgQuiet configLoad y
-printf '/s /z stst name=z,squashfs.opts=-b 0 0\n' >>"$STST_FSTAB"
-assertStatus 1 "option only in conf.d" cfgQuiet configLoad z
-printf '/s /w stst name=kernel-src 0 0\n' >>"$STST_FSTAB"
-assertStatus 1 "duplicate fstab line" cfgQuiet configLoad kernel-src
+assertStatus 1 "invalid service name" cfgQuiet configFromEnv Upper
 
 testDone

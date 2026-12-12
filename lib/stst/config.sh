@@ -1,41 +1,43 @@
 # shellcheck shell=sh
+# The STST_* variables are read by stackSetup and the hooks.
+# shellcheck disable=SC2034
 #
-# stst - configuration from fstab and /etc/conf.d
+# stst - stack definition
 #
-# A stack is described by:
+# A stack is defined by a source, a target and an option string, exactly
+# like any other file system (doc/design.rst, "Zwei Welten"):
 #
-#   /etc/conf.d/stst            general defaults (STST_<KEY>) and
-#                               stack-specific values (STST_<KEY>_<name>)
-#   /etc/conf.d/stst.<name>     stack-specific values (STST_<KEY>)
-#   fstab, type "stst"          stack-specific values (options)
+#   mount world    fstab line, kernel command line, "mount -t stst -o ..."
+#   OpenRC world   rc.conf and /etc/conf.d as delivered by openrc-run,
+#                  translated into the same option string
 #
-# Rules (doc/design.rst, section "conf.d"):
+# configParse is the single parser for both worlds. It sets STST_SOURCE,
+# STST_TARGET, STST_NAME, STST_OPTIONS (normalised option string) and one
+# STST_<KEY> per option; options that are not given are empty.
 #
-#   * General defaults apply as long as no specific source sets the key.
-#   * Specific sources are: STST_<KEY>_<name> in conf.d/stst,
-#     conf.d/stst.<name> and the fstab line. A key set more than once by
-#     specific sources is an error, even with equal values.
-#
-# In variable names, <name> is written with "_" in place of every
-# character other than letters and digits: kernel-src ->
-# STST_UPPER_kernel_src. Stack names start with a lowercase letter, so
-# the name part can never be mistaken for a key such as UPPER_SIZE.
-#
-# Result of configLoad: STST_NAME and all STST_<KEY>; keys that are not
-# set are empty. stackSetup takes over from there.
+# List values (upper.opts, squashfs.opts, ovl.opts) separate their
+# elements with "|"; each plugin converts the list for its tool.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
-# Keys a configuration may set.
-configKeys='SOURCE TARGET STORE UPPER UPPER_SIZE UPPER_PATH LOWER MODE COMMIT'
-configKeys="$configKeys KEEP GC VALIDATE PTR ONERROR RUN SQUASHFS_COMP"
-configKeys="$configKeys SQUASHFS_OPTS OVL_OPTS"
+# Options of the option string, in canonical order.
+configOpts='name store upper upper.opts upper.path lower mode commit keep gc'
+configOpts="$configOpts validate onerror hookdir ptr squashfs.comp"
+configOpts="$configOpts squashfs.opts ovl.opts"
 
-# fstab options that belong to mount(8) and are ignored by stst.
-configMountOpts='defaults auto noauto nofail _netdev user nouser users'
+# Options that belong to mount(8) and are ignored by stst.
+configMountOpts='defaults auto noauto nofail _netdev user nouser users owner'
+configMountOpts="$configMountOpts noowner group nogroup rw comment"
 
-# Options from the design that this stage does not implement yet.
+# Options from the design that are not implemented yet.
 configLaterOpts='stages checkpoint fold.max clone'
+
+# Internal variables with the STST_ prefix that are not configuration.
+configInternal='STST_LIBDIR STST_FUNCTIONS STST_FAULT STST_CONFDIR STST_RCCONF'
+configInternal="$configInternal STST_FSTAB STST_MOUNTINFO STST_VERSION STST_SHELL"
+configInternal="$configInternal STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS"
+configInternal="$configInternal STST_FSTAB_OPTS STST_WORLD STST_HOOK STST_GEN"
+configInternal="$configInternal STST_RUNSIZE STST_RUN"
 
 # configIsStackName <name>
 configIsStackName() {
@@ -48,6 +50,20 @@ configIsStackName() {
 # configVarSuffix <name>: name part for variable names.
 configVarSuffix() {
 	printf '%s\n' "$1" | tr -c 'a-zA-Z0-9\n' '_'
+}
+
+# configVarOf <option>: upper.opts -> STST_UPPER_OPTS
+configVarOf() {
+	printf 'STST_%s\n' "$(printf '%s\n' "$1" | tr 'a-z.' 'A-Z_')"
+}
+
+# configNameFromTarget <mount point>: / -> root, /usr/src -> usr-src
+configNameFromTarget() {
+	local n
+	n=${1#/}
+	n=${n%/}
+	[ -n "$n" ] || n=root
+	printf '%s\n' "$n" | tr '/' '-'
 }
 
 # configSplitOpts <options>: comma-separated options, one per line.
@@ -65,95 +81,36 @@ $(configSplitOpts "$1")
 EOT
 }
 
-# configNameFromTarget <mountpoint>: / -> root, /usr/src -> usr-src
-configNameFromTarget() {
-	local n
-	n=${1#/}
-	n=${n%/}
-	[ -n "$n" ] || n=root
-	printf '%s\n' "$n" | tr '/' '-'
+# configReset: clear all configuration variables.
+configReset() {
+	local o
+	for o in $configOpts; do
+		unset "$(configVarOf "$o")"
+	done
+	unset STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS STST_FSTAB_OPTS
+	unset STST_WORLD
 }
 
-# configKeyFromOpt <option>: upper.size -> UPPER_SIZE
-configKeyFromOpt() {
-	printf '%s\n' "$1" | tr 'a-z.' 'A-Z_'
-}
-
-# configReadFile <file> [<suffix>]
+# configParse <source> <target> <options>
 #
-# Sources a conf.d fragment in a subshell and prints one line
-# "<KEY>=<value>" for every key it sets. With <suffix>, it also prints the
-# stack-specific values STST_<KEY>_<suffix> as "@<KEY>=<value>".
-configReadFile() {
-	(
-		for configK in $configKeys; do
-			unset "STST_$configK"
-			[ -n "${2:-}" ] && unset "STST_${configK}_$2"
-		done
-		# shellcheck disable=SC1090
-		. "$1" || exit 1
-		for configK in $configKeys; do
-			eval "configSet=\${STST_$configK+x} configVal=\${STST_$configK-}"
-			# shellcheck disable=SC2154 # set by eval
-			[ -n "$configSet" ] && printf '%s=%s\n' "$configK" "$configVal"
-			if [ -n "${2:-}" ]; then
-				eval "configSet=\${STST_${configK}_$2+x} configVal=\${STST_${configK}_$2-}"
-				[ -n "$configSet" ] && printf '@%s=%s\n' "$configK" "$configVal"
-			fi
-		done
-		exit 0
-	)
-}
-
-# configFstabLine <name>
-#
-# Finds the stst line of the stack in fstab (by name= or derived from the
-# mount point) and prints it as "<source> <target> <options>". Exit code 1
-# if there is none, 2 if there are several.
-configFstabLine() {
-	local spec file type opts rest name found
-	found=
-	[ -r "${STST_FSTAB:-/etc/fstab}" ] || return 1
-	while read -r spec file type opts rest; do
-		case $spec in '' | '#'*) continue ;; esac
-		[ "$type" = stst ] || continue
-		name=$(configOptName "$opts")
-		[ -n "$name" ] || name=$(configNameFromTarget "$file")
-		[ "$name" = "$1" ] || continue
-		if [ -n "$found" ]; then
-			eerror "Stack $1 is defined twice in ${STST_FSTAB:-/etc/fstab}"
-			return 2
-		fi
-		found="$spec $file $opts"
-	done <"${STST_FSTAB:-/etc/fstab}"
-	[ -n "$found" ] || return 1
-	printf '%s\n' "$found"
-}
-
-# configFstabValues <source> <target> <options>
-#
-# Prints the fstab values as "<KEY>=<value>". Unknown options are an
-# error; ovl.* options are combined into OVL_OPTS.
-configFstabValues() {
-	local o k v ovl
+# Parses a stack definition. Mount options of mount(8) and x-* are
+# ignored; unknown options, options of later stages and options given
+# twice are errors.
+configParse() {
+	local o k v var seen norm
+	configReset
 	case "$1$2" in
 	*\\*)
-		eerror "Escaped characters in fstab fields are not supported: $1 $2"
+		eerror "Escaped characters in source or target are not supported: $1 $2"
 		return 1
 		;;
 	esac
-	printf 'SOURCE=%s\nTARGET=%s\n' "$1" "$2"
-	ovl=
+	STST_SOURCE=$1
+	STST_TARGET=$2
+	seen=' '
 	while IFS= read -r o; do
 		case $o in
-		'') continue ;;
-		name=*) continue ;;
-		x-*) continue ;;
-		ovl.*=*)
-			o=${o#ovl.}
-			ovl=${ovl:+$ovl,}$o
-			continue
-			;;
+		'' | x-*) continue ;;
 		*=*)
 			k=${o%%=*}
 			v=${o#*=}
@@ -168,139 +125,210 @@ configFstabValues() {
 		esac
 		case " $configLaterOpts " in
 		*" $k "*)
-			eerror "fstab option '$k' is not supported yet"
+			eerror "Option '$k' is not supported yet"
 			return 1
 			;;
 		esac
-		k=$(configKeyFromOpt "$k")
-		case " $configKeys " in
+		case " $configOpts " in
 		*" $k "*) ;;
 		*)
-			eerror "Unknown fstab option '$o'"
+			eerror "Unknown option '$o'"
 			return 1
 			;;
 		esac
-		case $k in
-		SOURCE | TARGET | SQUASHFS_OPTS | OVL_OPTS | RUN)
-			eerror "Option '$o' is not allowed in fstab"
+		case $seen in
+		*" $k "*)
+			eerror "Option '$k' is given twice"
 			return 1
 			;;
 		esac
-		printf '%s=%s\n' "$k" "$v"
+		seen="$seen$k "
+		var=$(configVarOf "$k")
+		eval "$var=\$v"
 	done <<EOT
 $(configSplitOpts "$3")
 EOT
-	[ -n "$ovl" ] && printf 'OVL_OPTS=%s\n' "$ovl"
+	STST_NAME=${STST_NAME:-$(configNameFromTarget "$2")}
+	configIsStackName "$STST_NAME" || {
+		eerror "Invalid stack name '$STST_NAME' (lowercase letter first; a-z, 0-9, '.', '_', '-')"
+		return 1
+	}
+	# Normalised option string: name first, then all set options.
+	norm=
+	for k in $configOpts; do
+		eval "v=\${$(configVarOf "$k")-}"
+		[ "$k" = name ] && v=$STST_NAME
+		[ -n "$v" ] && norm=${norm:+$norm,}$k=$v
+	done
+	STST_OPTIONS=$norm
 	return 0
 }
 
-# configLoad <name>
+# --- mount world --------------------------------------------------------
+
+# configFstabFind <name|mount point>
 #
-# Sets STST_NAME and STST_<KEY> for the stack <name> and reports keys set
-# by more than one specific source as errors.
-configLoad() {
-	local name suffix dir general special fstab line k v src rc configSrc
+# Prints the stst line of the stack in fstab as "<source> <target>
+# <options>". A stack is found by name= or the name derived from the
+# mount point, or by its mount point. Exit code 1 if there is none,
+# 2 if there are several.
+configFstabFind() {
+	local spec file type opts rest name found
+	found=
+	[ -r "${STST_FSTAB:-/etc/fstab}" ] || return 1
+	while read -r spec file type opts rest; do
+		case $spec in '' | '#'*) continue ;; esac
+		[ "$type" = stst ] || continue
+		name=$(configOptName "$opts")
+		[ -n "$name" ] || name=$(configNameFromTarget "$file")
+		[ "$name" = "$1" ] || [ "$file" = "$1" ] || continue
+		if [ -n "$found" ]; then
+			eerror "Stack $1 is defined twice in ${STST_FSTAB:-/etc/fstab}"
+			return 2
+		fi
+		found="$spec $file $opts"
+	done <"${STST_FSTAB:-/etc/fstab}"
+	[ -n "$found" ] || return 1
+	printf '%s\n' "$found"
+}
+
+# configFromFstab <name|mount point>: definition from the fstab line.
+configFromFstab() {
+	local line
+	line=$(configFstabFind "$1") || return 1
+	# Split the fields on purpose.
+	# shellcheck disable=SC2086
+	set -- $line
+	configParse "$1" "$2" "$3" || return 1
+	STST_FSTAB_OPTS=$3
+	STST_WORLD=fstab
+}
+
+# --- OpenRC world -------------------------------------------------------
+
+# configSourceOpenrc <name>
+#
+# Sources rc.conf, /etc/conf.d/stst and /etc/conf.d/stst.<name> in the
+# order openrc-run does, starting from a clean definition like a fresh
+# openrc-run process. Only needed outside openrc-run (command stst,
+# tests); under openrc-run the environment already holds the result.
+configSourceOpenrc() {
+	local f
+	configReset
+	for f in "${STST_RCCONF:-/etc/rc.conf}" "${STST_CONFDIR:-/etc/conf.d}/stst" \
+		"${STST_CONFDIR:-/etc/conf.d}/stst.$1"; do
+		if [ -r "$f" ]; then
+			# shellcheck disable=SC1090
+			. "$f" || return 1
+		fi
+	done
+	return 0
+}
+
+# configCheckEnv: warn about STST_* variables that are not known; they
+# are most likely typing errors.
+configCheckEnv() {
+	local v o known
+	for v in $(set | sed -n 's/^\(STST_[A-Za-z0-9_]*\)=.*/\1/p'); do
+		case " $configInternal " in
+		*" $v "*) continue ;;
+		esac
+		known=
+		for o in $configOpts; do
+			o=$(configVarOf "$o")
+			case $v in
+			"$o" | "$o"_[a-z]*)
+				known=1
+				break
+				;;
+			esac
+		done
+		case $v in
+		STST_SOURCE_[a-z]* | STST_TARGET_[a-z]*) known=1 ;;
+		esac
+		[ -n "$known" ] || ewarn "Unknown configuration variable $v (typing error?)"
+	done
+	return 0
+}
+
+# configEnvValue <variable> <suffix>: STST_<KEY>_<suffix> wins over
+# STST_<KEY>. Prints the value; exit code 1 if neither is set.
+configEnvValue() {
+	local set val
+	eval "set=\${$1_$2+x} val=\${$1_$2-}"
+	if [ -z "$set" ]; then
+		eval "set=\${$1+x} val=\${$1-}"
+	fi
+	[ -n "$set" ] || return 1
+	printf '%s\n' "$val"
+}
+
+# configFromEnv <name>
+#
+# Definition of a service stack from the environment (rc.conf and conf.d
+# as loaded by openrc-run). If fstab holds a line for the stack, its
+# options apply and the environment fills the remaining ones (being
+# explored, see doc/design.rst).
+configFromEnv() {
+	local name suffix opts src tgt o var v line fstabOpts
 	name=$1
 	configIsStackName "$name" || {
 		eerror "Invalid stack name '$name' (lowercase letter first; a-z, 0-9, '.', '_', '-')"
 		return 1
 	}
 	suffix=$(configVarSuffix "$name")
-	dir=${STST_CONFDIR:-/etc/conf.d}
+	configCheckEnv
 
-	general=
-	if [ -r "$dir/stst" ]; then
-		general=$(configReadFile "$dir/stst" "$suffix") || {
-			eerror "Reading $dir/stst failed"
-			return 1
-		}
-	fi
-	special=
-	if [ -r "$dir/stst.$name" ]; then
-		special=$(configReadFile "$dir/stst.$name" "$suffix") || {
-			eerror "Reading $dir/stst.$name failed"
-			return 1
-		}
-	fi
-	fstab=
-	line=$(configFstabLine "$name")
-	case $? in
-	0)
-		# Split the fields on purpose.
+	src=$(configEnvValue STST_SOURCE "$suffix") || src=
+	tgt=$(configEnvValue STST_TARGET "$suffix") || tgt=
+	fstabOpts=
+	if line=$(configFstabFind "$name" 2>/dev/null); then
 		# shellcheck disable=SC2086
-		fstab=$(configFstabValues $line) || return 1
-		;;
-	1) ;;
-	*) return 1 ;;
-	esac
-	# A stack exists only if a specific source names it.
-	case "
-$general" in
-	*"
-@"*) ;;
-	*)
-		if [ -z "$special$fstab" ]; then
-			eerror "Stack $name is neither in ${STST_FSTAB:-/etc/fstab} nor in $dir/stst.$name"
+		set -- $line
+		src=$1
+		tgt=$2
+		fstabOpts=$3
+		case ,$fstabOpts, in
+		*,noauto,*) ;;
+		*)
+			eerror "Stack $name is mounted from fstab (mount world); add noauto there to run it as a service"
 			return 1
-		fi
-		;;
-	esac
-
-	rc=0
-	# shellcheck disable=SC2034 # evaluated by stackSetup
-	STST_NAME=$name
-	for k in $configKeys; do
-		src=
-		v=
-		# General default.
-		if configPick "$general" "$k"; then
-			v=$configPicked
-		fi
-		# Specific sources: at most one.
-		if configPick "$general" "@$k"; then
-			src="$dir/stst (STST_${k}_$suffix)"
-			v=$configPicked
-		fi
-		for configSrc in "special:$dir/stst.$name" "fstab:${STST_FSTAB:-/etc/fstab}"; do
-			case $configSrc in
-			special:*)
-				if configPick "$special" "$k" && configPick "$special" "@$k"; then
-					eerror "Stack $name: $k is set twice in ${configSrc#*:} (STST_$k and STST_${k}_$suffix)"
-					rc=1
-				fi
-				configPick "$special" "$k" || configPick "$special" "@$k" || continue
-				;;
-			fstab:*) configPick "$fstab" "$k" || continue ;;
-			esac
-			if [ -n "$src" ]; then
-				eerror "Stack $name: $k is set in $src and in ${configSrc#*:}"
-				rc=1
-			fi
-			src=${configSrc#*:}
-			v=$configPicked
-		done
-		eval "STST_$k=\$v"
-	done
-	return $rc
-}
-
-# configPick <values> <key>: value of the key into configPicked.
-# Succeeds if the key occurs in <values> (the last one wins).
-configPick() {
-	local line found
-	found=1
-	configPicked=
-	while IFS= read -r line; do
-		case $line in
-		"$2="*)
-			configPicked=${line#"$2="}
-			found=0
 			;;
 		esac
-	done <<EOT
-$1
-EOT
-	return $found
+	fi
+	if [ -z "$src" ] || [ -z "$tgt" ]; then
+		eerror "Stack $name: source and target are required (STST_SOURCE, STST_TARGET or an fstab line)"
+		return 1
+	fi
+
+	opts=$fstabOpts
+	for o in $configOpts; do
+		[ "$o" = name ] && continue
+		case ,$fstabOpts, in
+		*",$o="* | *",$o,"*) continue ;;
+		esac
+		var=$(configVarOf "$o")
+		v=$(configEnvValue "$var" "$suffix") || continue
+		[ -n "$v" ] || continue
+		case $v in
+		*,*)
+			eerror "Stack $name: $var must not contain commas (use '|' for lists)"
+			return 1
+			;;
+		esac
+		opts=${opts:+$opts,}$o=$v
+	done
+	case ,$opts, in
+	*,name=*) ;;
+	*) opts="name=$name${opts:+,$opts}" ;;
+	esac
+	configParse "$src" "$tgt" "$opts" || return 1
+	if [ "$STST_NAME" != "$name" ]; then
+		eerror "Stack $name: fstab line has name=$STST_NAME"
+		return 1
+	fi
+	STST_FSTAB_OPTS=$fstabOpts
+	STST_WORLD=openrc
 }
 
 # configList: names of all stacks from fstab and conf.d, one per line.

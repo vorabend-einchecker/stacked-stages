@@ -1,8 +1,9 @@
 #!/bin/sh
 #
 # stst - Stacked Stages
-# Multicall frontend: stst, mount.stst, umount.stst, stst-init.
-# The behaviour depends on the name the script is called by (argv[0]).
+# Multicall frontend of the mount world: stst, mount.stst, umount.stst,
+# stst-init. The behaviour depends on the name the script is called by
+# (argv[0]).
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -31,24 +32,28 @@ fi
 
 # shellcheck source=../lib/stst/core.sh
 . "$STST_LIBDIR/core.sh"
-# shellcheck source=../lib/stst/stack.sh
-. "$STST_LIBDIR/stack.sh"
 # shellcheck source=../lib/stst/config.sh
 . "$STST_LIBDIR/config.sh"
+# shellcheck source=../lib/stst/stack.sh
+. "$STST_LIBDIR/stack.sh"
 
 cliUsage() {
 	cat <<USAGE
-Usage: stst <command> [<stack>] [<options>]
+Usage: stst <command> <stack> [<options>]
+       stst <command> -o <options> <source> <target> [<options>]
+
+<stack> is the name or the mount point of a stack. A mounted stack is
+operated with the definition it was mounted with (runtime record);
+otherwise the definition comes from fstab or, for service stacks, from
+/etc/conf.d. With -o, the definition is given explicitly like for mount.
 
 Commands:
-  list                 list stacks from fstab and /etc/conf.d
-  status <stack>       mount state, pointers, generations, changes
+  list                 list known and mounted stacks
+  info <stack>         world, definition, mount state, pointers,
+                       generations, changes
   init <stack> [--clear]
                        create the first generation from the existing tree;
                        --clear empties the tree afterwards
-  mount <stack>        mount the stack (repeatable)
-  umount <stack>       unmount the stack, commit according to commit=
-                       and the signal files
   commit <stack> [--force]
                        commit while running, then mount again
   discard <stack>      discard all changes (mount again without commit)
@@ -57,115 +62,55 @@ Commands:
   version              print the version
   help                 this help
 
+Mounting and unmounting are done by mount and umount (mount.stst,
+umount.stst) or by the OpenRC service stst.<name>.
+
 Planned (see doc/design.rst): checkpoint, maint, seal, dump
 USAGE
 }
 
-# cliStack <name>: load and apply the configuration.
-cliStack() {
-	[ -n "${1:-}" ] || {
-		cliUsage >&2
-		coreDie "no stack given"
-	}
-	configLoad "$1" && stackSetup
-}
-
-# cliMountsBelow <path>: are there mounts below <path>?
-cliMountsBelow() {
-	local mp rest
-	while read -r _ _ _ _ mp rest; do
-		case $mp in
-		"$1"/*) return 0 ;;
+# cliResolve <name|mount point>: load the definition of a stack.
+cliResolve() {
+	local name top src rec rc
+	name=$1
+	case $1 in
+	/*)
+		top=$(coreTopMount "$1")
+		src=${top#* }
+		case $src in
+		stst:*@*)
+			name=${src#stst:}
+			name=${name%@*}
+			;;
+		*)
+			configFromFstab "$1" || {
+				eerror "No stack mounted or defined in fstab at $1"
+				return 1
+			}
+			name=$STST_NAME
+			;;
 		esac
-	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
-	return 1
-}
-
-# cliClearTree <path>: remove the content of <path>, keep <path> itself.
-cliClearTree() {
-	local f
-	for f in "$1"/* "$1"/.*; do
-		case ${f##*/} in
-		'.' | '..') continue ;;
-		esac
-		[ -e "$f" ] || [ -L "$f" ] || continue
-		rm -rf "$f" || return 1
-	done
-	sync
-}
-
-# cliInit [clear]: first generation from the tree at the mount point.
-cliInit() {
-	local rc
-	if corePtrGet current >/dev/null; then
-		eerror "$stackName already has a current generation"
-		return 1
+		;;
+	esac
+	rec=$(stackRecordFile "$name")
+	if [ -r "$rec" ]; then
+		stackRecordRead "$rec"
+		return
 	fi
-	if stackOverlayGen >/dev/null || coreIsMountType "$stackLower" squashfs; then
-		eerror "$stackName is mounted, unmount it first"
-		return 1
-	fi
-	if [ ! -d "$stackTarget" ]; then
-		eerror "$stackTarget does not exist"
-		return 1
-	fi
-	# rm -rf must not reach into other file systems below the tree.
-	if [ "${1:-}" = clear ] && cliMountsBelow "$stackTarget"; then
-		eerror "There are mounts below $stackTarget, refusing to clear it"
-		return 1
-	fi
-	einfo "Creating first generation of $stackName from $stackTarget"
-	eindent
-	mkdir -p "$stackStore" && coreCommit "$stackTarget"
+	configFstabFind "$name" >/dev/null
 	rc=$?
-	if [ $rc -eq 0 ] && [ "${1:-}" = clear ]; then
-		ebegin "Clearing $stackTarget"
-		cliClearTree "$stackTarget"
-		eend $?
-		rc=$?
-	fi
-	eoutdent
-	[ $rc -eq 0 ] || return $rc
-	if [ "${1:-}" != clear ]; then
-		einfo "The tree below $stackTarget is unchanged; the mounted stack hides it."
-	fi
-	return 0
-}
-
-cliPrint() {
-	printf '%-12s %s\n' "$1" "$2"
-}
-
-# cliStatus: state of a stack.
-cliStatus() {
-	local gen p g
-	cliPrint stack "$stackName"
-	cliPrint target "$stackTarget"
-	cliPrint store "$stackStore ($storePlugin)"
-	if gen=$(stackOverlayGen); then
-		cliPrint mounted "generation $gen with upper $upperPlugin"
-		if upperCall isEmpty; then
-			cliPrint changes no
-		else
-			cliPrint changes yes
-		fi
-	elif coreIsMountType "$stackLower" squashfs; then
-		cliPrint mounted "generation only (read-only)"
-		cliPrint changes -
+	[ $rc -eq 2 ] && return 1
+	if [ -r "${STST_CONFDIR:-/etc/conf.d}/stst.$name" ]; then
+		configSourceOpenrc "$name" && configFromEnv "$name" || return 1
+	elif [ $rc -eq 0 ]; then
+		configFromFstab "$name" || return 1
 	else
-		cliPrint mounted no
-		cliPrint changes -
+		eerror "Unknown stack $name"
+		return 1
 	fi
-	for p in current valid previous; do
-		if g=$(ptrCall get "$stackStore" "$p"); then
-			corePtrGet "$p" >/dev/null || g="$g (dangling)"
-		else
-			g=-
-		fi
-		cliPrint "$p" "$g"
-	done
-	cliPrint generations "$(storeCall genList | tr '\n' ' ')"
-	cliPrint leftovers "$(storeCall genParts | tr '\n' ' ')"
+	if stackFindMounted "$name" >/dev/null; then
+		ewarn "No runtime record for the mounted stack $name; using the configuration"
+	fi
 	return 0
 }
 
@@ -183,13 +128,16 @@ cliMain() {
 		return 0
 		;;
 	list)
-		configList
-		return
+		{
+			configList
+			stackMountedNames
+		} | sort -u
+		return 0
 		;;
 	checkpoint | maint | seal | dump)
 		coreDie "command '$cmd' is not implemented yet"
 		;;
-	status | init | mount | umount | commit | discard | validate | gc) ;;
+	info | init | commit | discard | validate | gc) ;;
 	*)
 		cliUsage >&2
 		coreDie "unknown command: '$cmd'"
@@ -197,8 +145,24 @@ cliMain() {
 	esac
 
 	coreMsgInit
-	cliStack "${1:-}" || return 1
-	shift
+	case ${1:-} in
+	'')
+		cliUsage >&2
+		coreDie "no stack given"
+		;;
+	-o)
+		[ $# -ge 4 ] || coreDie "-o needs <options> <source> <target>"
+		configParse "$3" "$4" "$2" || return 1
+		STST_WORLD=mount
+		shift 4
+		;;
+	*)
+		cliResolve "$1" || return 1
+		shift
+		;;
+	esac
+	stackSetup || return 1
+
 	flag=
 	for arg in "$@"; do
 		case $cmd:$arg in
@@ -209,10 +173,8 @@ cliMain() {
 	done
 
 	case $cmd in
-	status) cliStatus ;;
-	init) cliInit ${flag:+"$flag"} ;;
-	mount) stackMount ;;
-	umount) stackUmount ;;
+	info) stackInfo ;;
+	init) stackInit ${flag:+"$flag"} ;;
 	commit) stackCommit ${flag:+"$flag"} ;;
 	discard) stackUmount nocommit && stackMount ;;
 	validate) coreValidate ;;
@@ -220,12 +182,95 @@ cliMain() {
 	esac
 }
 
+# mountMain <source> <target> [-sfnvrw] [-o <options>] [-t <type>]
+#
+# Helper for mount(8). It evaluates its arguments only, like mount.nfs.
+# Exit code 32 is the mount failure code of mount(8).
+mountMain() {
+	local src tgt opts fake
+	[ $# -ge 2 ] || coreDie "usage: mount.stst <source> <target> [-o <options>]"
+	src=$1
+	tgt=$2
+	shift 2
+	opts=
+	fake=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		-o)
+			[ $# -ge 2 ] || coreDie "-o needs an argument"
+			opts=$2
+			shift 2
+			;;
+		-o*)
+			opts=${1#-o}
+			shift
+			;;
+		-t)
+			shift 2
+			;;
+		-f)
+			fake=1
+			shift
+			;;
+		-s | -n | -v | -r | -w)
+			shift
+			;;
+		*)
+			coreDie "unknown argument: '$1'"
+			;;
+		esac
+	done
+	coreMsgInit
+	configParse "$src" "$tgt" "$opts" || return 32
+	STST_WORLD=mount
+	if [ -r "${STST_CONFDIR:-/etc/conf.d}/stst.$STST_NAME" ]; then
+		eerror "Stack $STST_NAME belongs to the OpenRC world; use the service stst.$STST_NAME"
+		return 32
+	fi
+	if configFstabFind "$STST_NAME" >/dev/null 2>&1; then
+		STST_WORLD=fstab
+		STST_FSTAB_OPTS=$opts
+	fi
+	stackSetup || return 32
+	[ -n "$fake" ] && return 0
+	stackMount || return 32
+}
+
+# umountMain <target> [<flags>]: helper for umount(8).
+umountMain() {
+	local top src name
+	[ $# -ge 1 ] || coreDie "usage: umount.stst <target>"
+	coreMsgInit
+	top=$(coreTopMount "$1")
+	src=${top#* }
+	case $src in
+	stst:*@*)
+		name=${src#stst:}
+		name=${name%@*}
+		;;
+	*)
+		eerror "No stst stack is mounted at $1"
+		return 32
+		;;
+	esac
+	cliResolve "$name" && stackSetup || return 32
+	stackUmount || return 32
+}
+
 case $ststProg in
 stst)
 	cliMain "$@"
 	exit $?
 	;;
-mount.stst | umount.stst | stst-init)
+mount.stst)
+	mountMain "$@"
+	exit $?
+	;;
+umount.stst)
+	umountMain "$@"
+	exit $?
+	;;
+stst-init)
 	coreDie "frontend '$ststProg' is not implemented yet"
 	;;
 *)

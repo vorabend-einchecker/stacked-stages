@@ -108,6 +108,22 @@ coreIsName() {
 	return 0
 }
 
+# --- List values --------------------------------------------------------
+#
+# List values separate their elements with "|" (doc/design.rst,
+# "Listenwerte"). Each plugin converts a list for its tool; without a
+# conversion of its own, "|" becomes a space.
+
+# coreListWords <list>: elements separated by spaces (argument words).
+coreListWords() {
+	printf '%s\n' "$1" | tr '|' ' '
+}
+
+# coreListCommas <list>: elements separated by commas (mount options).
+coreListCommas() {
+	printf '%s\n' "$1" | tr '|' ','
+}
+
 # --- Plugins ------------------------------------------------------------
 
 # pluginLoad <kind> <name>

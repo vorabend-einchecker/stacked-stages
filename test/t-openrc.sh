@@ -1,0 +1,107 @@
+# shellcheck shell=sh
+# The variables are evaluated by the init script.
+# shellcheck disable=SC2034,SC2154
+#
+# OpenRC world: openrc/stst.initd without OpenRC. The test sources
+# rc.conf and conf.d like openrc-run does, sources the init script and
+# calls its functions. Needs root.
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+testRequire mksquashfs unsquashfs fuser
+testRequireRoot
+testLoadCore
+
+orBase=$(testTmpDir)
+STST_CONFDIR=$orBase/conf.d
+STST_FSTAB=$orBase/fstab
+STST_RCCONF=$orBase/rc.conf
+STST_RUN=$orBase/run
+mkdir -p "$STST_CONFDIR" "$orBase/target"
+: >"$STST_FSTAB"
+printf 'STST_UPPER_OPTS=size=16m\n' >"$STST_RCCONF"
+cat >"$STST_CONFDIR/stst.svc" <<EOT
+STST_SOURCE=$orBase/store
+STST_TARGET=$orBase/target
+STST_STORE=squashfs
+STST_SQUASHFS_OPTS='-force-uid|root|-force-gid|root'
+EOT
+
+# svc <command>: run a command of the service stst.svc in a fresh subshell,
+# like rc-service would.
+svc() {
+	(
+		configSourceOpenrc svc || exit 1
+		RC_SVCNAME=${orSvcName:-stst.svc}
+		# shellcheck source=../openrc/stst.initd
+		. "$TEST_TOPDIR/openrc/stst.initd"
+		"$1"
+	)
+}
+
+svcQuiet() {
+	svc "$@" >/dev/null 2>&1
+}
+
+# orInfo <field>
+orInfo() {
+	svc info 2>/dev/null | sed -n "s/^$1 *//p"
+}
+
+# Every extra command carries a help text.
+(
+	RC_SVCNAME=stst.svc
+	# shellcheck source=../openrc/stst.initd
+	. "$TEST_TOPDIR/openrc/stst.initd"
+	for orCmd in $extra_commands $extra_started_commands; do
+		eval "orDesc=\${description_$orCmd-}"
+		[ -n "$orDesc" ] || {
+			printf '  ERROR: no description_%s\n' "$orCmd" >&2
+			exit 1
+		}
+	done
+) || testFail "missing help texts"
+
+echo A >"$orBase/target/file"
+assertStatus 0 "init" svcQuiet init
+assertEq 00001 "$(orInfo current)" "current after init"
+assertEq openrc "$(orInfo world)" "world"
+
+assertStatus 0 "start" svcQuiet start
+assertEq "overlay stst:svc@00001" "$(coreTopMount "$orBase/target")" "mounted by the service"
+case $(cat "$STST_RUN/svc/stack") in
+*world=openrc*upper.opts=size=16m*) ;;
+*) testFail "runtime record of the service: $(cat "$STST_RUN/svc/stack")" ;;
+esac
+
+echo B >"$orBase/target/file"
+assertStatus 0 "commit" svcQuiet commit
+assertEq 00002 "$(orInfo current)" "commit"
+assertStatus 0 "commit_force" svcQuiet commit_force
+assertEq 00003 "$(orInfo current)" "commit_force"
+
+echo C >"$orBase/target/file"
+assertStatus 0 "discard" svcQuiet discard
+assertEq B "$(cat "$orBase/target/file")" "discard"
+
+# A changed configuration does not affect the mounted stack.
+printf 'STST_COMMIT=shutdown\n' >>"$STST_CONFDIR/stst.svc"
+echo D >"$orBase/target/file"
+assertStatus 0 "stop" svcQuiet stop
+assertEq 00003 "$(orInfo current)" "stop uses the mounted definition (commit=manual)"
+[ -e "$STST_RUN/svc/stack" ] && testFail "runtime record left after stop"
+
+# With the new configuration, stop commits.
+assertStatus 0 "start again" svcQuiet start
+echo E >"$orBase/target/file"
+assertStatus 0 "stop with commit" svcQuiet stop
+assertEq 00004 "$(orInfo current)" "commit=shutdown at stop"
+
+assertStatus 0 "validate" svcQuiet validate
+assertStatus 0 "gc" svcQuiet gc
+
+orSvcName=stst
+assertStatus 1 "service without stack name" svcQuiet start
+unset orSvcName
+
+testDone

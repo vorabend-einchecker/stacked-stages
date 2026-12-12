@@ -3,26 +3,33 @@
 # The variables are evaluated by openrc-run.
 # shellcheck disable=SC2034,SC2119
 #
-# stst - Stacked Stages, multiplexed service for one stack
+# stst - Stacked Stages, multiplexed service for one stack (OpenRC world)
 #
 # Install as /etc/init.d/stst, with one symlink per stack:
 #
 #   ln -s stst /etc/init.d/stst.kernel-src
 #   rc-update add stst.kernel-src boot
 #
-# Configuration in /etc/conf.d/stst (defaults), /etc/conf.d/stst.<name>
-# and/or the fstab line of the stack (see doc/design.rst).
+# The definition comes from the environment as openrc-run delivers it
+# (/etc/rc.conf, /etc/conf.d/stst, /etc/conf.d/stst.<name>), optionally
+# completed by a noauto line of the stack in fstab. It is translated into
+# the option string of the mount world and handed to the same core (see
+# doc/design.rst, "Zwei Welten").
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
 ststStack=${RC_SVCNAME#stst.}
 
 description="Staged stack ${ststStack}"
-extra_started_commands="commit discard"
-extra_commands="validate gc"
-description_commit="Commit the stack into a new generation and remount it"
+extra_started_commands="commit commit_force discard"
+extra_commands="init init_clear info validate gc"
+description_commit="Commit the changes into a new generation and remount the stack; refused while the stack is in use"
+description_commit_force="Like commit, but also without changes"
 description_discard="Discard all changes and remount the current generation"
-description_validate="Set the valid pointer to the current generation"
+description_init="Create the first generation from the existing tree at the mount point; the tree is kept"
+description_init_clear="Like init, then empty the tree below the mount point"
+description_info="Show world, definition, mount state, pointers, generations and changes"
+description_validate="Set the valid pointer to the current generation, then clean up according to gc="
 description_gc="Remove old generations and leftovers"
 
 depend() {
@@ -33,24 +40,35 @@ depend() {
 STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
 # shellcheck source=../lib/stst/core.sh
 . "$STST_LIBDIR/core.sh"
-# shellcheck source=../lib/stst/stack.sh
-. "$STST_LIBDIR/stack.sh"
 # shellcheck source=../lib/stst/config.sh
 . "$STST_LIBDIR/config.sh"
+# shellcheck source=../lib/stst/stack.sh
+. "$STST_LIBDIR/stack.sh"
 
-# ststSetup: Konfiguration des Stapels laden.
+# ststSetup [configured]
+#
+# Loads the definition of the stack. A mounted stack uses its runtime
+# record (the definition it was mounted with); with "configured", or if
+# there is no record, the configuration from the environment applies.
 ststSetup() {
+	local rec
 	ststProg=$RC_SVCNAME
 	if [ "$ststStack" = "$RC_SVCNAME" ]; then
 		eerror "Use a symlink like stst.<name> for each stack"
 		return 1
 	fi
 	coreMsgInit
-	configLoad "$ststStack" && stackSetup
+	rec=$(stackRecordFile "$ststStack")
+	if [ "${1:-}" != configured ] && [ -r "$rec" ]; then
+		stackRecordRead "$rec" || return 1
+	else
+		configFromEnv "$ststStack" || return 1
+	fi
+	stackSetup
 }
 
 start() {
-	ststSetup || return 1
+	ststSetup configured || return 1
 	stackMount
 }
 
@@ -64,9 +82,29 @@ commit() {
 	stackCommit
 }
 
+commit_force() {
+	ststSetup || return 1
+	stackCommit force
+}
+
 discard() {
 	ststSetup || return 1
 	stackUmount nocommit && stackMount
+}
+
+init() {
+	ststSetup configured || return 1
+	stackInit
+}
+
+init_clear() {
+	ststSetup configured || return 1
+	stackInit clear
+}
+
+info() {
+	ststSetup || return 1
+	stackInfo
 }
 
 validate() {
