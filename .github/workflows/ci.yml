@@ -16,9 +16,10 @@ jobs:
       - name: Werkzeuge installieren
         run: sudo apt-get update && sudo apt-get install -y shellcheck devscripts
       - name: shellcheck
-        run: shellcheck sbin/stst lib/stst/*.sh test/*.sh
+        run: shellcheck sbin/stst lib/stst/*.sh lib/stst/*/*.sh test/*.sh
+      # Ohne -p: Debian-Policy-Modus, erlaubt "local" (Projektentscheidung).
       - name: checkbashisms
-        run: checkbashisms -p -f sbin/stst lib/stst/*.sh test/*.sh
+        run: checkbashisms -f sbin/stst lib/stst/*.sh lib/stst/*/*.sh test/*.sh
 
   test:
     runs-on: ubuntu-latest
@@ -29,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Shells installieren
-        run: sudo apt-get update && sudo apt-get install -y dash busybox
+        run: sudo apt-get update && sudo apt-get install -y dash busybox squashfs-tools
       - name: Tests (${{ matrix.shell }})
         env:
           STST_SHELL: ${{ matrix.shell }}
@@ -37,9 +38,15 @@ jobs:
 
   test-alpine:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 ist die vereinbarte Untergrenze.
+        alpine: ["3.12", "latest"]
     steps:
       - uses: actions/checkout@v4
-      - name: Tests in Alpine (busybox)
+      - name: Tests in Alpine ${{ matrix.alpine }} (busybox)
         run: |
-          docker run --rm -v "$PWD:/src:ro" -w /src alpine:latest \
-            sh -c 'STST_SHELL="busybox ash" sh test/run.sh'
+          docker run --rm -v "$PWD:/src:ro" -w /src alpine:${{ matrix.alpine }} \
+            sh -c 'apk add --no-cache squashfs-tools >/dev/null &&
+              busybox | head -1 && STST_SHELL="busybox ash" sh test/run.sh'
