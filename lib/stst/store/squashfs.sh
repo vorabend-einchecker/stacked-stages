@@ -1,17 +1,17 @@
 # shellcheck shell=sh
-# stackStore setzt der Kern.
+# stackStore is set by the core.
 # shellcheck disable=SC2154
 #
-# stst – Store-Plugin "squashfs"
+# stst - store plugin "squashfs"
 #
-# Generationen sind SquashFS-Images unter <store>/gen/NNNNN.sqfs, im Bau
-# unter dem Arbeitsnamen NNNNN.sqfs.part. Der Store-Pfad steht in
+# Generations are SquashFS images at <store>/gen/NNNNN.sqfs; while being
+# built they carry the working name NNNNN.sqfs.part. The store path is in
 # stackStore.
 #
-# Konfiguration:
-#   STST_SQUASHFS_COMP   Kompressor für mksquashfs (Default: xz)
-#   STST_SQUASHFS_OPTS   weitere Optionen für mksquashfs, durch Leerzeichen
-#                        getrennt (nur über conf.d)
+# Configuration:
+#   STST_SQUASHFS_COMP   compressor for mksquashfs (default: xz)
+#   STST_SQUASHFS_OPTS   further mksquashfs options, separated by spaces
+#                        (conf.d only)
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -19,17 +19,17 @@ store_squashfs_caps() {
 	echo image
 }
 
-# store_squashfs_genRel <gen>: Pfad der Generation relativ zum Store.
+# store_squashfs_genRel <gen>: path of the generation relative to the store.
 store_squashfs_genRel() {
 	printf 'gen/%s.sqfs\n' "$1"
 }
 
-# store_squashfs_genFile <gen>: absoluter Pfad der Generation.
+# store_squashfs_genFile <gen>: absolute path of the generation.
 store_squashfs_genFile() {
 	printf '%s/gen/%s.sqfs\n' "$stackStore" "$1"
 }
 
-# store_squashfs_genList: versiegelte Generationen, aufsteigend.
+# store_squashfs_genList: sealed generations, ascending.
 store_squashfs_genList() {
 	local f g
 	for f in "$stackStore"/gen/*.sqfs; do
@@ -41,7 +41,7 @@ store_squashfs_genList() {
 	return 0
 }
 
-# store_squashfs_genParts: unversiegelte Generationen (Arbeitsnamen).
+# store_squashfs_genParts: unsealed generations (working names).
 store_squashfs_genParts() {
 	local f g
 	for f in "$stackStore"/gen/*.sqfs.part; do
@@ -53,10 +53,10 @@ store_squashfs_genParts() {
 	return 0
 }
 
-# store_squashfs_genBuild <sicht> <gen>
+# store_squashfs_genBuild <view> <gen>
 #
-# Baut das Image unter dem Arbeitsnamen. Die Statistik von mksquashfs
-# (stdout) wird verworfen, Fehlermeldungen (stderr) bleiben sichtbar.
+# Builds the image under its working name. The mksquashfs statistics
+# (stdout) are discarded, error messages (stderr) stay visible.
 store_squashfs_genBuild() {
 	local part
 	part=$stackStore/gen/$2.sqfs.part
@@ -66,7 +66,7 @@ store_squashfs_genBuild() {
 	}
 	mkdir -p "$stackStore/gen" || return 1
 	rm -f "$part" || return 1
-	# STST_SQUASHFS_OPTS wird absichtlich in Wörter zerlegt.
+	# STST_SQUASHFS_OPTS is split into words on purpose.
 	# shellcheck disable=SC2086
 	mksquashfs "$1" "$part" -noappend -no-progress \
 		-comp "${STST_SQUASHFS_COMP:-xz}" ${STST_SQUASHFS_OPTS:-} >/dev/null ||
@@ -77,7 +77,11 @@ store_squashfs_genBuild() {
 
 # store_squashfs_genSeal <gen>
 #
-# sync, Prüfung des Superblocks, rename auf den endgültigen Namen, sync.
+# sync, superblock check, rename to the final name, sync.
+#
+# The superblock check (unsquashfs -s) is the only content check so far;
+# only its return code counts. A deeper check, e.g. reading all data, is
+# a candidate for a validation plugin (see coreValidate).
 store_squashfs_genSeal() {
 	local part final
 	part=$stackStore/gen/$1.sqfs.part
@@ -113,9 +117,9 @@ store_squashfs_genRemovePart() {
 	sync
 }
 
-# store_squashfs_genMount <gen> <ziel> [<optionen>]
+# store_squashfs_genMount <gen> <target> [<options>]
 #
-# Mountet die Generation read-only per Loop-Device.
+# Mounts the generation read-only via a loop device.
 store_squashfs_genMount() {
 	mount -t squashfs -o "ro,loop${3:+,$3}" \
 		"$stackStore/gen/$1.sqfs" "$2"

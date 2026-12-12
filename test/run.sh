@@ -1,15 +1,15 @@
 #!/bin/sh
 #
-# Testläufer. Führt alle test/t-*.sh nacheinander mit der Shell aus
-# STST_SHELL aus (Default: sh), z. B.
+# Test runner. Runs all test/t-*.sh one after another with the shell from
+# STST_SHELL (default: sh), e.g.
 #
 #   STST_SHELL=dash sh test/run.sh
 #   STST_SHELL="busybox ash" sh test/run.sh
 #
-# Einzelne Tests: sh test/run.sh test/t-cli.sh
+# Single tests: sh test/run.sh test/t-cli.sh
 #
-# Ein Test, der mit Exit-Code 77 endet, gilt als übersprungen (z. B.
-# fehlendes Werkzeug); er zählt nicht als Fehler.
+# A test that ends with exit code 77 counts as skipped (e.g. a missing
+# tool), not as a failure.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -29,10 +29,10 @@ if [ $# -eq 0 ]; then
 	set -- "$TEST_TOPDIR"/test/t-*.sh
 fi
 
-# runUnmountBelow <pfad>
+# runUnmountBelow <path>
 #
-# Hängt alle Mounts unterhalb von <pfad> aus, neueste zuerst, damit
-# "rm -rf" nicht in gemountete Dateisysteme greift.
+# Unmounts everything below <path>, newest first, so that "rm -rf" does
+# not reach into mounted file systems.
 runUnmountBelow() {
 	runTries=0
 	while [ $runTries -lt 50 ]; do
@@ -59,7 +59,7 @@ for runTest in "$@"; do
 	runTotal=$((runTotal + 1))
 	TEST_TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/stst-test.XXXXXX") || exit 1
 	export TEST_TMPROOT
-	# STST_SHELL darf aus mehreren Wörtern bestehen ("busybox ash").
+	# STST_SHELL may consist of several words ("busybox ash").
 	# shellcheck disable=SC2086
 	TEST_FILE=$runTest $STST_SHELL -c \
 		'. "$TEST_TOPDIR/test/lib.sh"; . "$TEST_FILE"'
@@ -76,7 +76,7 @@ for runTest in "$@"; do
 		;;
 	esac
 	if ! runUnmountBelow "$TEST_TMPROOT"; then
-		printf 'FAIL  %s: Mounts unter %s bleiben bestehen\n' \
+		printf 'FAIL  %s: mounts below %s remain\n' \
 			"${runTest##*/}" "$TEST_TMPROOT"
 		runFailed=$((runFailed + 1))
 		continue
@@ -84,6 +84,6 @@ for runTest in "$@"; do
 	rm -rf "$TEST_TMPROOT"
 done
 
-printf '%d Tests, %d fehlgeschlagen, %d übersprungen\n' \
+printf '%d tests, %d failed, %d skipped\n' \
 	"$runTotal" "$runFailed" "$runSkipped"
 [ "$runFailed" -eq 0 ]

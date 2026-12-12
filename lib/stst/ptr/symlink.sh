@@ -1,17 +1,16 @@
 # shellcheck shell=sh
 #
-# stst – Zeiger-Plugin "symlink"
+# stst - pointer plugin "symlink"
 #
-# Zeiger sind relative Symlinks im Store, z. B. current -> gen/00043.sqfs.
-# Umgesetzt wird ausschließlich per rename: neuer Symlink unter einem
-# temporären Namen, dann mv auf den Zeigernamen, dann sync. Den relativen
-# Pfad einer Generation liefert das Store-Plugin (genRel).
+# Pointers are relative symlinks in the store, e.g. current ->
+# gen/00043.sqfs. They are changed by rename only: new symlink under a
+# temporary name, then mv onto the pointer name, then sync. The store
+# plugin provides the relative path of a generation (genRel).
 #
-# Zeigt der alte Zeiger auf ein Verzeichnis, würde mv den neuen Symlink
-# hineinverschieben; dann ist "mv -T" nötig. busybox kennt -T erst ab
-# einer neueren Version als in Alpine 3.12 (1.31). Für Image-Generationen
-# (Dateien) genügt ein einfaches mv, das per rename(2) den Symlink
-# selbst ersetzt.
+# If the old pointer refers to a directory, mv would move the new symlink
+# into it; that case needs "mv -T". busybox supports -T only in versions
+# newer than the one in Alpine 3.12 (1.31). For image generations (files)
+# a plain mv is sufficient; it replaces the symlink itself by rename(2).
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -21,9 +20,9 @@ ptr_symlink_caps() {
 
 # ptr_symlink_get <store> <name>
 #
-# Gibt die Generationskennung aus, auf die der Zeiger verweist. Ob die
-# Generation existiert, prüft der Kern. Exit-Code 1, wenn der Zeiger
-# fehlt oder kein Symlink ist.
+# Prints the generation id the pointer refers to. Whether the generation
+# exists is checked by the core. Exit code 1 if the pointer is missing or
+# not a symlink.
 ptr_symlink_get() {
 	local link target base
 	link=$1/$2
@@ -59,7 +58,7 @@ ptr_symlink_del() {
 
 # ptr_symlink_clean <store>
 #
-# Entfernt temporäre Symlinks abgebrochener Umsetzungen.
+# Removes temporary symlinks left by aborted pointer changes.
 ptr_symlink_clean() {
 	local f
 	for f in "$1"/.*.tmp; do

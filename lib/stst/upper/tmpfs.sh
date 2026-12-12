@@ -1,15 +1,15 @@
 # shellcheck shell=sh
-# stackName und stackUpperPath setzt der Kern.
+# stackName and stackUpperPath are set by the core.
 # shellcheck disable=SC2154
 #
-# stst – Upper-Plugin "tmpfs"
+# stst - upper plugin "tmpfs"
 #
-# Flüchtige Arbeitsschicht im RAM. stst legt unter stackUpperPath einen
-# eigenen tmpfs an, darin upper/ und work/ sowie die Datei base mit der
-# Generation, auf die sich der Inhalt bezieht.
+# Volatile working stage in RAM. stst mounts its own tmpfs at
+# stackUpperPath, containing upper/ and work/ plus the file base with the
+# generation the content refers to.
 #
-# Konfiguration:
-#   STST_UPPER_SIZE   Größe des tmpfs (Default: Kernel-Default, halbes RAM)
+# Configuration:
+#   STST_UPPER_SIZE   size of the tmpfs (default: kernel default, half the RAM)
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -17,7 +17,7 @@ upper_tmpfs_caps() {
 	echo volatile
 }
 
-# upper_tmpfs_describe: Kurzbeschreibung für Meldungen.
+# upper_tmpfs_describe: short description for messages.
 upper_tmpfs_describe() {
 	printf 'tmpfs%s at %s\n' "${STST_UPPER_SIZE:+ (${STST_UPPER_SIZE})}" \
 		"$stackUpperPath"
@@ -25,8 +25,8 @@ upper_tmpfs_describe() {
 
 # upper_tmpfs_mount <gen>
 #
-# Stellt upper/ und work/ bereit. Ist der tmpfs schon vorhanden (wiederholter
-# Aufbau), wird er weiterverwendet, sofern er zur Generation passt.
+# Provides upper/ and work/. If the tmpfs already exists (repeated mount),
+# it is reused as long as it belongs to the generation.
 upper_tmpfs_mount() {
 	local base
 	if ! coreIsMountType "$stackUpperPath" tmpfs; then
@@ -46,12 +46,12 @@ upper_tmpfs_mount() {
 	mkdir -p "$stackUpperPath/upper" "$stackUpperPath/work"
 }
 
-# upper_tmpfs_dirs: upperdir und workdir, je eine Zeile.
+# upper_tmpfs_dirs: upperdir and workdir, one per line.
 upper_tmpfs_dirs() {
 	printf '%s\n%s\n' "$stackUpperPath/upper" "$stackUpperPath/work"
 }
 
-# upper_tmpfs_isEmpty: erfolgreich, wenn keine Änderungen vorliegen.
+# upper_tmpfs_isEmpty: succeeds if there are no changes.
 upper_tmpfs_isEmpty() {
 	local f
 	for f in "$stackUpperPath"/upper/* "$stackUpperPath"/upper/.*; do
@@ -64,7 +64,7 @@ upper_tmpfs_isEmpty() {
 	return 0
 }
 
-# upper_tmpfs_discard: tmpfs aushängen; der Inhalt ist damit verworfen.
+# upper_tmpfs_discard: unmount the tmpfs, which discards its content.
 upper_tmpfs_discard() {
 	if coreIsMountType "$stackUpperPath" tmpfs; then
 		umount "$stackUpperPath" || return 1

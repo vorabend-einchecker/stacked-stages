@@ -1,0 +1,26 @@
+# /etc/conf.d/stst.kernel-src
+#
+# Kernel sources at /usr/src as a SquashFS generation with a volatile
+# upper in RAM; commit at shutdown. Replaces squash_kernel.
+#
+# Activation:
+#   ln -s stst /etc/init.d/stst.kernel-src
+#   rc-update add stst.kernel-src boot
+#
+# First generation from the existing tree (add --clear to empty the tree
+# afterwards):
+#   stst init kernel-src
+#
+# Alternatively as an fstab line (then omit the corresponding lines here):
+#   /var/cache/sqfs/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,noauto 0 0
+
+STST_SOURCE=/var/cache/sqfs/kernel-src
+STST_TARGET=/usr/src
+STST_STORE=squashfs
+STST_UPPER=tmpfs
+#STST_UPPER_SIZE=2g
+STST_COMMIT=shutdown
+
+# Further mksquashfs options; squash_kernel additionally used
+# "-no-duplicates -always-use-fragments".
+STST_SQUASHFS_OPTS="-force-uid root -force-gid root"

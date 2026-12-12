@@ -1,9 +1,8 @@
 #!/bin/sh
 #
-# stst – Stacked Stages
-# Multicall-Frontend: stst, mount.stst, umount.stst, stst-init.
-# Das Verhalten richtet sich nach dem Namen, unter dem das Script
-# aufgerufen wird (argv[0]).
+# stst - Stacked Stages
+# Multicall frontend: stst, mount.stst, umount.stst, stst-init.
+# The behaviour depends on the name the script is called by (argv[0]).
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -11,7 +10,7 @@ set -u
 
 ststProg=${0##*/}
 
-# Bibliotheksverzeichnis: explizit, neben dem Quellbaum oder installiert.
+# Library directory: explicit, next to the source tree, or installed.
 if [ -z "${STST_LIBDIR:-}" ]; then
 	case $0 in
 	*/*) ststSelfDir=${0%/*} ;;
@@ -25,56 +24,211 @@ if [ -z "${STST_LIBDIR:-}" ]; then
 fi
 
 if [ ! -r "$STST_LIBDIR/core.sh" ]; then
-	printf '%s: Bibliothek nicht gefunden: %s/core.sh\n' \
+	printf '%s: library not found: %s/core.sh\n' \
 		"$ststProg" "$STST_LIBDIR" >&2
 	exit 1
 fi
 
 # shellcheck source=../lib/stst/core.sh
 . "$STST_LIBDIR/core.sh"
+# shellcheck source=../lib/stst/stack.sh
+. "$STST_LIBDIR/stack.sh"
+# shellcheck source=../lib/stst/config.sh
+. "$STST_LIBDIR/config.sh"
 
 cliUsage() {
-	cat <<EOF
-Aufruf: stst <kommando> [<stapel>]
+	cat <<USAGE
+Usage: stst <command> [<stack>] [<options>]
 
-Kommandos (geplant, siehe doc/design.rst):
-  init, mount, umount, commit, checkpoint, discard, status,
-  maint, seal, validate, dump, gc
+Commands:
+  list                 list stacks from fstab and /etc/conf.d
+  status <stack>       mount state, pointers, generations, changes
+  init <stack> [--clear]
+                       create the first generation from the existing tree;
+                       --clear empties the tree afterwards
+  mount <stack>        mount the stack (repeatable)
+  umount <stack>       unmount the stack, commit according to commit=
+                       and the signal files
+  commit <stack> [--force]
+                       commit while running, then mount again
+  discard <stack>      discard all changes (mount again without commit)
+  validate <stack>     set valid to current, then gc according to gc=
+  gc <stack>           remove old generations and leftovers
+  version              print the version
+  help                 this help
 
-  version    Version ausgeben
-  help       diese Hilfe
-EOF
+Planned (see doc/design.rst): checkpoint, maint, seal, dump
+USAGE
+}
+
+# cliStack <name>: load and apply the configuration.
+cliStack() {
+	[ -n "${1:-}" ] || {
+		cliUsage >&2
+		coreDie "no stack given"
+	}
+	configLoad "$1" && stackSetup
+}
+
+# cliMountsBelow <path>: are there mounts below <path>?
+cliMountsBelow() {
+	local mp rest
+	while read -r _ _ _ _ mp rest; do
+		case $mp in
+		"$1"/*) return 0 ;;
+		esac
+	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
+	return 1
+}
+
+# cliClearTree <path>: remove the content of <path>, keep <path> itself.
+cliClearTree() {
+	local f
+	for f in "$1"/* "$1"/.*; do
+		case ${f##*/} in
+		'.' | '..') continue ;;
+		esac
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		rm -rf "$f" || return 1
+	done
+	sync
+}
+
+# cliInit [clear]: first generation from the tree at the mount point.
+cliInit() {
+	local rc
+	if corePtrGet current >/dev/null; then
+		eerror "$stackName already has a current generation"
+		return 1
+	fi
+	if stackOverlayGen >/dev/null || coreIsMountType "$stackLower" squashfs; then
+		eerror "$stackName is mounted, unmount it first"
+		return 1
+	fi
+	if [ ! -d "$stackTarget" ]; then
+		eerror "$stackTarget does not exist"
+		return 1
+	fi
+	# rm -rf must not reach into other file systems below the tree.
+	if [ "${1:-}" = clear ] && cliMountsBelow "$stackTarget"; then
+		eerror "There are mounts below $stackTarget, refusing to clear it"
+		return 1
+	fi
+	einfo "Creating first generation of $stackName from $stackTarget"
+	eindent
+	mkdir -p "$stackStore" && coreCommit "$stackTarget"
+	rc=$?
+	if [ $rc -eq 0 ] && [ "${1:-}" = clear ]; then
+		ebegin "Clearing $stackTarget"
+		cliClearTree "$stackTarget"
+		eend $?
+		rc=$?
+	fi
+	eoutdent
+	[ $rc -eq 0 ] || return $rc
+	if [ "${1:-}" != clear ]; then
+		einfo "The tree below $stackTarget is unchanged; the mounted stack hides it."
+	fi
+	return 0
+}
+
+cliPrint() {
+	printf '%-12s %s\n' "$1" "$2"
+}
+
+# cliStatus: state of a stack.
+cliStatus() {
+	local gen p g
+	cliPrint stack "$stackName"
+	cliPrint target "$stackTarget"
+	cliPrint store "$stackStore ($storePlugin)"
+	if gen=$(stackOverlayGen); then
+		cliPrint mounted "generation $gen with upper $upperPlugin"
+		if upperCall isEmpty; then
+			cliPrint changes no
+		else
+			cliPrint changes yes
+		fi
+	elif coreIsMountType "$stackLower" squashfs; then
+		cliPrint mounted "generation only (read-only)"
+		cliPrint changes -
+	else
+		cliPrint mounted no
+		cliPrint changes -
+	fi
+	for p in current valid previous; do
+		if g=$(ptrCall get "$stackStore" "$p"); then
+			corePtrGet "$p" >/dev/null || g="$g (dangling)"
+		else
+			g=-
+		fi
+		cliPrint "$p" "$g"
+	done
+	cliPrint generations "$(storeCall genList | tr '\n' ' ')"
+	cliPrint leftovers "$(storeCall genParts | tr '\n' ' ')"
+	return 0
 }
 
 cliMain() {
-	cliCmd=${1:-help}
+	local cmd arg flag
+	cmd=${1:-help}
 	[ $# -gt 0 ] && shift
-	case $cliCmd in
+	case $cmd in
 	help | -h | --help)
 		cliUsage
+		return 0
 		;;
 	version | --version)
 		printf 'stst %s\n' "$STST_VERSION"
+		return 0
 		;;
-	init | mount | umount | commit | checkpoint | discard | status | \
-		maint | seal | validate | dump | gc)
-		coreDie "Kommando '$cliCmd' ist noch nicht implementiert"
+	list)
+		configList
+		return
 		;;
+	checkpoint | maint | seal | dump)
+		coreDie "command '$cmd' is not implemented yet"
+		;;
+	status | init | mount | umount | commit | discard | validate | gc) ;;
 	*)
 		cliUsage >&2
-		coreDie "unbekanntes Kommando: '$cliCmd'"
+		coreDie "unknown command: '$cmd'"
 		;;
+	esac
+
+	coreMsgInit
+	cliStack "${1:-}" || return 1
+	shift
+	flag=
+	for arg in "$@"; do
+		case $cmd:$arg in
+		commit:--force) flag=force ;;
+		init:--clear) flag=clear ;;
+		*) coreDie "unknown option for $cmd: '$arg'" ;;
+		esac
+	done
+
+	case $cmd in
+	status) cliStatus ;;
+	init) cliInit ${flag:+"$flag"} ;;
+	mount) stackMount ;;
+	umount) stackUmount ;;
+	commit) stackCommit ${flag:+"$flag"} ;;
+	discard) stackUmount nocommit && stackMount ;;
+	validate) coreValidate ;;
+	gc) coreGc ;;
 	esac
 }
 
 case $ststProg in
 stst)
 	cliMain "$@"
+	exit $?
 	;;
 mount.stst | umount.stst | stst-init)
-	coreDie "Frontend '$ststProg' ist noch nicht implementiert"
+	coreDie "frontend '$ststProg' is not implemented yet"
 	;;
 *)
-	coreDie "unbekannter Aufrufname: '$ststProg'"
+	coreDie "unknown program name: '$ststProg'"
 	;;
 esac

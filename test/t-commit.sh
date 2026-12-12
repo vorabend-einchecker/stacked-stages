@@ -1,40 +1,40 @@
 # shellcheck shell=sh
-# Variablen wie STST_KEEP, storePlugin und ptrPlugin wertet der Kern aus.
+# Variables such as STST_KEEP, storePlugin and ptrPlugin are evaluated by
+# the core.
 # shellcheck disable=SC2034
 #
-# Commit-Transaktion, Validierung und gc im Kern, mit Store "squashfs" und
-# Zeiger "symlink". Die gemergte Sicht ist hier ein gewöhnliches
-# Verzeichnis; root ist nicht nötig.
+# Commit transaction, validation and gc in the core, with store
+# "squashfs" and pointer "symlink". The merged view is a plain directory
+# here; root is not needed.
 #
-# Absturzmatrix: Für jeden Fehlerinjektionspunkt des Commits wird geprüft,
-# dass danach current auf eine versiegelte Generation mit dem erwarteten
-# Inhalt zeigt, dass gc aufräumt und dass der nächste Commit gelingt
-# (doc/design.rst, Abschnitt "Absturzanalyse").
+# Crash matrix: for every fault injection point of the commit, check that
+# afterwards current points to a sealed generation with the expected
+# content, that gc cleans up and that the next commit succeeds
+# (doc/design.rst, section "Absturzanalyse").
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
 testRequire mksquashfs unsquashfs
 testLoadCore
 
-
 storePlugin=squashfs
 ptrPlugin=symlink
 commitView=$(testTmpDir)
 
-# commitFresh: leerer Store unter neuem Pfad.
+# commitFresh: empty store at a new path.
 commitFresh() {
 	stackStore=$(testTmpDir)/store
 	mkdir -p "$stackStore"
 }
 
-# commitWith <inhalt> [<kommando>...]: Sicht füllen, dann committen.
+# commitWith <content> [<command>...]: fill the view, then commit.
 commitWith() {
-	echo "$1" >"$commitView/datei"
+	echo "$1" >"$commitView/file"
 	shift
 	"$@" coreCommit "$commitView" >/dev/null 2>&1
 }
 
-# commitTmpCount: Anzahl temporärer Zeiger-Symlinks im Store.
+# commitTmpCount: number of temporary pointer symlinks in the store.
 commitTmpCount() {
 	commitN=0
 	for commitF in "$stackStore"/.*.tmp; do
@@ -43,7 +43,7 @@ commitTmpCount() {
 	echo "$commitN"
 }
 
-# commitState: Generationen, Arbeitsnamen und Zeiger in einer Zeile.
+# commitState: generations, working names and pointers on one line.
 commitState() {
 	printf 'gen=%s part=%s cur=%s prev=%s valid=%s tmp=%s' \
 		"$(storeCall genList | tr '\n' ' ')" \
@@ -54,20 +54,20 @@ commitState() {
 		"$(commitTmpCount)"
 }
 
-# --- Normalbetrieb mit Defaults (keep=1, validate=build, gc=auto) -----
+# --- Normal operation with defaults (keep=1, validate=build, gc=auto) -
 
 commitFresh
-assertStatus 0 "erster Commit" commitWith A
+assertStatus 0 "first commit" commitWith A
 assertEq "gen=00001  part= cur=00001 prev= valid=00001 tmp=0" \
-	"$(commitState)" "nach erstem Commit"
-assertEq A "$(testGenCat 00001 datei)" "Inhalt Generation 1"
+	"$(commitState)" "after first commit"
+assertEq A "$(testGenCat 00001 file)" "content of generation 1"
 
-assertStatus 0 "zweiter Commit" commitWith B
+assertStatus 0 "second commit" commitWith B
 assertEq "gen=00002  part= cur=00002 prev= valid=00002 tmp=0" \
-	"$(commitState)" "keep=1 verwirft die vorige Generation"
-assertEq B "$(testGenCat 00002 datei)" "Inhalt Generation 2"
+	"$(commitState)" "keep=1 discards the previous generation"
+assertEq B "$(testGenCat 00002 file)" "content of generation 2"
 
-# --- keep=2 hält previous ---------------------------------------------
+# --- keep=2 keeps previous ---------------------------------------------
 
 commitFresh
 STST_KEEP=2
@@ -78,20 +78,20 @@ assertEq "gen=00002 00003  part= cur=00003 prev=00002 valid=00003 tmp=0" \
 	"$(commitState)" "keep=2"
 unset STST_KEEP
 
-# --- validate=manual: valid und seine Generation bleiben ---------------
+# --- validate=manual: valid and its generation stay --------------------
 
 commitFresh
 commitWith A
 STST_VALIDATE=manual
 commitWith B
 assertEq "gen=00001 00002  part= cur=00002 prev=00001 valid=00001 tmp=0" \
-	"$(commitState)" "validate=manual hält die validierte Generation"
+	"$(commitState)" "validate=manual keeps the validated generation"
 coreValidate >/dev/null 2>&1
 assertEq "gen=00002  part= cur=00002 prev= valid=00002 tmp=0" \
-	"$(commitState)" "coreValidate gibt die alte Generation frei"
+	"$(commitState)" "coreValidate releases the old generation"
 unset STST_VALIDATE
 
-# --- gc=manual: nichts wird automatisch entfernt -----------------------
+# --- gc=manual: nothing is removed automatically -----------------------
 
 commitFresh
 STST_GC=manual
@@ -101,10 +101,10 @@ assertEq "gen=00001 00002  part= cur=00002 prev=00001 valid=00002 tmp=0" \
 	"$(commitState)" "gc=manual"
 coreGc >/dev/null 2>&1
 assertEq "gen=00002  part= cur=00002 prev= valid=00002 tmp=0" \
-	"$(commitState)" "manuelles gc"
+	"$(commitState)" "manual gc"
 unset STST_GC
 
-# --- gc ohne auflösbares current entfernt nur Arbeitsnamen ------------
+# --- gc without resolvable current removes working names only ---------
 
 commitFresh
 commitWith A
@@ -112,19 +112,19 @@ rm -f "$stackStore/current"
 : >"$stackStore/gen/00005.sqfs.part"
 coreGc >/dev/null 2>&1
 assertEq "gen=00001  part= cur= prev= valid=00001 tmp=0" \
-	"$(commitState)" "gc ohne current"
+	"$(commitState)" "gc without current"
 
-# --- Fehlerhafter Bau lässt den Zustand unverändert --------------------
+# --- A failed build leaves the state unchanged -------------------------
 
 commitFresh
 commitWith A
-assertStatus 1 "Commit ohne Sicht" coreCommit "$commitView/gibtsnicht"
+assertStatus 1 "commit without view" coreCommit "$commitView/doesnotexist"
 assertEq "gen=00001  part= cur=00001 prev= valid=00001 tmp=0" \
-	"$(commitState)" "nach fehlgeschlagenem Bau"
+	"$(commitState)" "after failed build"
 
-# --- Absturzmatrix -----------------------------------------------------
+# --- Crash matrix ------------------------------------------------------
 #
-# <schritt>:<erwarteter Inhalt von current nach dem Abbruch>
+# <step>:<expected content of current after the abort>
 
 for commitCase in \
 	genBuild:A commitBuilt:A genSync:A genRename:A commitSealed:A \
@@ -135,24 +135,24 @@ for commitCase in \
 
 	commitFresh
 	commitWith A
-	assertStatus 99 "$commitStep: Abbruch" \
+	assertStatus 99 "$commitStep: abort" \
 		commitWith B testWithFault "$commitStep"
 
 	commitCur=$(corePtrGet current) ||
-		testFail "$commitStep: current nicht auflösbar"
-	assertEq "$commitExpect" "$(testGenCat "$commitCur" datei)" \
-		"$commitStep: Inhalt von current"
+		testFail "$commitStep: current not resolvable"
+	assertEq "$commitExpect" "$(testGenCat "$commitCur" file)" \
+		"$commitStep: content of current"
 	corePtrGet valid >/dev/null ||
-		testFail "$commitStep: valid nicht auflösbar"
+		testFail "$commitStep: valid not resolvable"
 
-	# Aufräumen und nächster Commit führen in den Normalzustand.
+	# Cleanup and the next commit lead back to the normal state.
 	assertStatus 0 "$commitStep: gc" coreGc
-	assertStatus 0 "$commitStep: nächster Commit" commitWith C
+	assertStatus 0 "$commitStep: next commit" commitWith C
 	commitCur=$(corePtrGet current)
-	assertEq C "$(testGenCat "$commitCur" datei)" \
-		"$commitStep: Inhalt nach erneutem Commit"
+	assertEq C "$(testGenCat "$commitCur" file)" \
+		"$commitStep: content after another commit"
 	assertEq "gen=$commitCur  part= cur=$commitCur prev= valid=$commitCur tmp=0" \
-		"$(commitState)" "$commitStep: Endzustand"
+		"$(commitState)" "$commitStep: final state"
 done
 
 testDone

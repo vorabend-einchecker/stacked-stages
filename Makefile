@@ -1,0 +1,33 @@
+# stst - installation
+#
+#   make install DESTDIR=/path PREFIX=/usr
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+PREFIX ?= /usr
+DESTDIR ?=
+LIBDIR ?= $(PREFIX)/lib/stst
+SBINDIR ?= /sbin
+INITDIR ?= /etc/init.d
+
+LIBFILES = $(wildcard lib/stst/*.sh)
+PLUGINDIRS = store upper ptr
+
+install:
+	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(SBINDIR) $(DESTDIR)$(INITDIR)
+	install -m 0644 $(LIBFILES) $(DESTDIR)$(LIBDIR)/
+	for d in $(PLUGINDIRS); do \
+		install -d $(DESTDIR)$(LIBDIR)/$$d && \
+		install -m 0644 lib/stst/$$d/*.sh $(DESTDIR)$(LIBDIR)/$$d/ ; \
+	done
+	sed 's|^\t\tSTST_LIBDIR=/usr/lib/stst$$|\t\tSTST_LIBDIR=$(LIBDIR)|' sbin/stst \
+		>$(DESTDIR)$(SBINDIR)/stst
+	chmod 0755 $(DESTDIR)$(SBINDIR)/stst
+	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
+		openrc/stst.initd >$(DESTDIR)$(INITDIR)/stst
+	chmod 0755 $(DESTDIR)$(INITDIR)/stst
+
+test:
+	sh test/run.sh
+
+.PHONY: install test

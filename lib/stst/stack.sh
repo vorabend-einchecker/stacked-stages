@@ -1,21 +1,21 @@
 # shellcheck shell=sh
-# Die Plugin-Variablen wertet der Kern aus.
+# The plugin variables are evaluated by the core.
 # shellcheck disable=SC2034
 #
-# stst – Stapel aufbauen, abbauen und committen
+# stst - mount, unmount and commit a stack
 #
-# Jede Stufe wird wie in einem OpenRC-Script mit ebegin/eend gemeldet. Ein
-# Aufbau ist wiederholbar: Bereits erreichte Stufen werden erkannt und als
-# erfolgreich übergangen.
+# Every step is reported with ebegin/eend, like in an OpenRC script.
+# Mounting is repeatable: steps that are already done are detected and
+# reported as successful.
 #
-# Setzt core.sh voraus. stackSetup übernimmt die Konfiguration aus den
-# STST_*-Variablen; config.sh füllt diese aus fstab und conf.d.
+# Requires core.sh. stackSetup takes the configuration from the STST_*
+# variables, which config.sh fills from fstab and conf.d.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
 # stackSetup
 #
-# Übernimmt STST_* in die internen Variablen und prüft sie.
+# Copies STST_* into the internal variables and checks them.
 stackSetup() {
 	stackName=${STST_NAME:-}
 	stackStore=${STST_SOURCE:-}
@@ -49,8 +49,8 @@ stackSetup() {
 			;;
 		esac
 	done
-	# Store und Upper dürfen nicht im Stapel liegen; ein Commit würde sich
-	# selbst lesen bzw. der Store wäre unter dem Overlay verdeckt.
+	# Store and upper must not be inside the stack: a commit would read
+	# itself, and the store would be hidden below the overlay.
 	for v in "$stackStore" "$stackUpperPath"; do
 		case $v/ in
 		"$stackTarget"/*)
@@ -69,12 +69,13 @@ stackSetup() {
 	return 0
 }
 
-# stackSource [<gen>]: Quelle des Overlays, selbstbeschreibend im mountinfo.
+# stackSource <gen>: source of the overlay, self-describing in mountinfo.
 stackSource() {
 	printf 'stst:%s@%s\n' "$stackName" "$1"
 }
 
-# stackOverlayGen: Generation des gemounteten Overlays am Ziel ausgeben.
+# stackOverlayGen: print the generation of the overlay mounted at the
+# target.
 stackOverlayGen() {
 	local top src
 	top=$(coreTopMount "$stackTarget")
@@ -88,8 +89,8 @@ stackOverlayGen() {
 
 # stackGenMounted <gen>
 #
-# 0: die Generation ist an stackLower gemountet; 1: dort ist kein
-# SquashFS; 2: dort ist ein anderes SquashFS.
+# 0: the generation is mounted at stackLower; 1: no squashfs there;
+# 2: a different squashfs is mounted there.
 stackGenMounted() {
 	local line dev backing want found
 	found=1
@@ -103,7 +104,7 @@ stackGenMounted() {
 		if [ -r "$backing" ]; then
 			[ "$(readlink -f "$(cat "$backing")")" = "$want" ] && return 0
 		else
-			# Ohne sysfs nicht prüfbar; als eigene Generation werten.
+			# Cannot be checked without sysfs; treat it as ours.
 			return 0
 		fi
 	done <<EOT
@@ -112,7 +113,7 @@ EOT
 	return $found
 }
 
-# stackDiag: Zeiger und Generationen zur Diagnose melden.
+# stackDiag: report pointers and generations for diagnosis.
 stackDiag() {
 	local p g
 	for p in current valid previous; do
@@ -123,10 +124,10 @@ stackDiag() {
 	einfo "Unsealed leftovers: $(storeCall genParts | tr '\n' ' ')"
 }
 
-# stackDegraded <meldung>
+# stackDegraded <message>
 #
-# Upper oder Overlay sind gescheitert, die Generation ist read-only
-# sichtbar. Je nach STST_ONERROR Warnung (Exit 0) oder Fehler.
+# Upper or overlay failed, the generation is visible read-only. Depending
+# on STST_ONERROR this is a warning (exit code 0) or an error.
 stackDegraded() {
 	ewarn "$1"
 	ewarn "$stackName: only the read-only generation is available at $stackTarget"
@@ -210,7 +211,7 @@ stackMountSteps() {
 	return 0
 }
 
-# stackBusy: Wird der Stapel benutzt? Ohne fuser gilt er als belegt.
+# stackBusy: is the stack in use? Without fuser it counts as in use.
 stackBusy() {
 	if ! command -v fuser >/dev/null 2>&1; then
 		eerror "fuser not found, cannot check whether $stackTarget is in use"
@@ -219,11 +220,18 @@ stackBusy() {
 	fuser -m "$stackTarget" >/dev/null 2>&1
 }
 
-# stackWantsCommit: Soll beim Aushängen committet werden?
+# stackWantsCommit: commit when unmounting?
 #
-# nocommit (flüchtig unter /run oder dauerhaft im Store) hat Vorrang;
-# commit-requested im Store fordert einen Commit auch bei commit=manual.
+# commit-requested in the store takes precedence over everything else,
+# because losing data is worse than an unwanted generation. After that,
+# nocommit (volatile below /run, consumed here, or persistent in the
+# store) suppresses the commit; otherwise commit= decides.
 stackWantsCommit() {
+	if [ -e "$stackStore/commit-requested" ]; then
+		einfo "Commit requested by $stackStore/commit-requested"
+		rm -f "$stackRun/nocommit"
+		return 0
+	fi
 	if [ -e "$stackRun/nocommit" ]; then
 		einfo "Commit suppressed by $stackRun/nocommit"
 		rm -f "$stackRun/nocommit"
@@ -233,15 +241,14 @@ stackWantsCommit() {
 		einfo "Commit suppressed by $stackStore/nocommit"
 		return 1
 	fi
-	[ -e "$stackStore/commit-requested" ] && return 0
 	[ "${STST_COMMIT:-manual}" = shutdown ]
 }
 
 # stackCommitView [force]
 #
-# Committet die gemergte Sicht des gemounteten Stapels. Verweigert bei
-# Belegung, bei fehlendem Overlay und wenn die gemountete Generation
-# nicht current ist (z. B. nach manuellem Umsetzen).
+# Commits the merged view of the mounted stack. Refuses if the stack is in
+# use, if no overlay is mounted, and if the mounted generation is not
+# current (e.g. after a pointer was changed by hand).
 stackCommitView() {
 	local gen cur
 	if ! gen=$(stackOverlayGen); then
@@ -258,6 +265,7 @@ stackCommitView() {
 	eend $? "$stackTarget is in use, refusing to commit" || return 1
 	if [ "${1:-}" != force ] && upperCall isEmpty; then
 		einfo "No changes in the upper stage, skipping commit"
+		rm -f "$stackStore/commit-requested"
 		return 0
 	fi
 	coreCommit "$stackTarget" || return 1
@@ -301,8 +309,8 @@ stackUmountSteps() {
 
 # stackCommit [force]
 #
-# Commit im laufenden Betrieb: neue Generation aus der gemergten Sicht,
-# danach Neuaufbau auf der neuen Generation.
+# Commit while running: new generation from the merged view, then the
+# stack is mounted again on the new generation.
 stackCommit() {
 	local rc
 	einfo "Committing $stackName staged stack at $stackTarget"
@@ -311,7 +319,7 @@ stackCommit() {
 	rc=$?
 	eoutdent
 	[ $rc -eq 0 ] || return $rc
-	# Nichts committet: Die gemountete Generation ist noch current.
+	# Nothing committed: the mounted generation is still current.
 	[ "$(stackOverlayGen)" = "$(corePtrGet current)" ] && return 0
 	stackUmount nocommit && stackMount
 }
