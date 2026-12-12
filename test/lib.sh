@@ -79,6 +79,8 @@ testLoadCore() {
 	. "$STST_LIBDIR/core.sh"
 	# shellcheck source=../lib/stst/stack.sh
 	. "$STST_LIBDIR/stack.sh"
+	# shellcheck source=../lib/stst/config.sh
+	. "$STST_LIBDIR/config.sh"
 	coreMsgInit
 }
 

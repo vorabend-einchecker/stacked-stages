@@ -776,12 +776,27 @@ brauchen (z. B. ``STST_SQUASHFS_OPTS``), stehen nur hier.
 
 Regeln:
 
-* Innerhalb von ``/etc/conf.d`` überschreibt das Spezielle das
-  Allgemeine: ``stst.<name>`` vor ``stst``.
-* Ein Schlüssel, der in der ``fstab`` und in ``stst.<name>`` steht, ist
-  ein Fehler, auch bei gleichem Wert.
-* Weitere Feinheiten (stapelspezifische Schlüssel in ``stst``, Verhältnis
-  ``fstab`` zu ``stst``) sind in Klärung.
+* ``STST_<KEY>`` in ``/etc/conf.d/stst`` ist eine **allgemeine Vorgabe**
+  für alle Stapel.
+* **Spezifische Quellen** eines Stapels sind: ``STST_<KEY>_<name>`` in
+  ``/etc/conf.d/stst`` (OpenRC-Stil wie ``config_eth0``), ``STST_<KEY>``
+  in ``/etc/conf.d/stst.<name>`` und die ``fstab``-Zeile. Im
+  Variablennamen steht ``_`` für jedes Zeichen von ``<name>`` außer
+  Buchstaben und Ziffern: ``STST_UPPER_kernel_src``.
+* Eine spezifische Quelle überschreibt die allgemeine Vorgabe.
+* Setzen zwei spezifische Quellen denselben Schlüssel, ist das ein
+  Fehler, auch bei gleichem Wert. Die Meldung nennt Schlüssel und beide
+  Quellen.
+* Ein Stapel existiert nur, wenn mindestens eine spezifische Quelle ihn
+  nennt.
+* Stapelnamen beginnen mit einem Kleinbuchstaben und bestehen aus
+  ``a-z``, ``0-9``, ``.``, ``_``, ``-``. Damit ist ``STST_UPPER_SIZE``
+  (Schlüssel) nie mit ``STST_UPPER_<name>`` zu verwechseln.
+* Ohne ``name=`` leitet sich der Name aus dem Mountpoint ab: ``/usr/src``
+  wird ``usr-src``, ``/`` wird ``root``.
+* In der ``fstab`` werden ``ovl.*``-Optionen zu ``STST_OVL_OPTS``
+  zusammengefasst; Mount-Optionen wie ``noauto``, ``nofail`` und ``x-*``
+  werden ignoriert, unbekannte Optionen sind ein Fehler.
 * Wofür Hook-Funktionen in conf.d dienen sollen, ist noch zu klären.
 
 Kernel-Kommandozeile (Root-Stapel)
