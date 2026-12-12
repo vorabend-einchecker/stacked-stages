@@ -3,7 +3,7 @@ stst (Stacked Stages) – Designdokument
 ======================================
 
 :Status: Entwurf
-:Datum: 2026-12-11
+:Datum: 2026-12-12
 :Projekt: stacked-stages
 :Werkzeug: stst
 
@@ -186,27 +186,87 @@ Schichten
 
 ::
 
-   Deklaration      fstab  |  Kernel-Kommandozeile  |  /etc/conf.d/stst[.<name>]
-                        \            |                     /
-   Frontends     mount.stst   stst-init   stst (CLI)   OpenRC-Service
-                        \            |              |          /
-   Kern                Zustandsautomat, Stapel, Transaktionen (core.sh)
-                        /            |              \
-   Plugins          store/*       upper/*          ptr/*        Hooks
-                  squashfs        none             symlink      preMount
-                  erofs           tmpfs            file         postMount
-                  writable        zram             ubootenv     preCommit
-                  plain           persist                       postCommit
-                                  delta (Zwischenschicht)       preCheckpoint
+   Mount-Welt                                     OpenRC-Aufsatz
+   ----------                                     --------------
+   Definition   fstab | Kernel-Kommandozeile     rc.conf, /etc/conf.d/stst[.<name>]
+                | mount -o                       oder noauto-Zeile der fstab
+                       \                                  |
+   Werkzeuge   mount.stst  umount.stst            Service stst.<name>,
+               stst-init   stst (Kommando)        stst-shutdown
+                       \                                  |
+                        +------ Optionsstring + Laufzeitdatensatz ------+
+                                           |
+   Kern                  Parser, Stapel, Transaktionen (core.sh, stack.sh)
+                                           |
+   Plugins       store/*      upper/*      ptr/*       Hooks (Dateien, Funktionen)
+               squashfs     none         symlink      preMount, postMount,
+               erofs        tmpfs        file         preUmount, preCommit,
+               writable     zram         ubootenv     postCommit, onMountFail,
+               plain        persist                   onDegraded, preCheckpoint
+                            delta
 
-* Die **Deklaration** beschreibt, *was* ein Stapel ist.
-* Die **Frontends** sind dünne Einstiegspunkte. Alle sind dasselbe
-  Multicall-Script und verhalten sich nach ``argv[0]``.
+* Die **Mount-Welt** ist die Basis. Ein Stapel ist dort durch Quelle,
+  Ziel und einen **Optionsstring** vollständig beschrieben, wie jedes
+  andere Dateisystem auch.
+* Der **OpenRC-Aufsatz** setzt auf der Mount-Welt auf. Er liest die
+  Konfiguration so, wie OpenRC sie liefert, übersetzt sie in denselben
+  Optionsstring und ruft denselben Kern auf. Es gibt nur ein
+  Definitionsformat und nur einen Parser; Verhalten und Implementierung
+  beider Welten bleiben dadurch konsistent.
 * Der **Kern** kennt nur Fähigkeiten und Plugin-Funktionen, keine
   Dateisystemnamen.
-* **Plugins** implementieren je einen Vertrag. **Hooks** sind optionale
-  Shell-Funktionen pro Stapel (z. B. ``emerge --sync`` vor dem Commit,
-  Bind-Mount für ``distfiles``).
+* **Plugins** implementieren je einen Vertrag; **Hooks** erweitern den
+  Ablauf an festen Punkten (siehe `Hooks`_).
+
+Zwei Welten
+-----------
+
+Ein Stapel lebt in **genau einer** Welt:
+
+Mount-Welt
+   Der Stapel steht in der ``fstab``, auf der Kernel-Kommandozeile
+   (Root-Stapel) oder wird von Hand mit ``mount -t stst -o …``
+   gemountet. Er wird von ``mount(8)`` bzw. ``localmount`` und
+   ``stst-init`` gemountet. Widersprüche zwischen ``fstab`` und
+   Kernel-Kommandozeile behandelt stst nicht anders als jedes andere
+   Dateisystem: Das System muss dafür sauber konfiguriert sein.
+
+OpenRC-Welt
+   Der Stapel wird als Service ``stst.<name>`` gestartet. Seine
+   Definition kommt aus ``rc.conf`` und ``/etc/conf.d`` oder aus einer
+   ``noauto``-Zeile der ``fstab``, die der Service gezielt verarbeitet.
+
+Ein Stapel, der in beiden Welten definiert ist, ist ein Fehler.
+
+Berührungspunkte zwischen beiden Welten nach außen sind nur das
+Kommando ``stst`` (für die erste Initialisierung und Operationen im
+Betrieb) und der Laufzeitdatensatz.
+
+Laufzeitdatensatz
+-----------------
+
+Beim Mount schreibt stst die wirksame Definition des Stapels nach
+``/run/stst/<name>/stack``: Quelle, Ziel und vollständiger
+Optionsstring. Alle späteren Operationen auf dem gemounteten Stapel
+(Commit, ``gc``, ``umount.stst``, Shutdown) verwenden genau diese
+Definition, unabhängig davon, aus welcher Welt sie stammt.
+
+Der Datensatz ist nötig, weil die Konfiguration zur Laufzeit bereits
+geändert sein kann: Ein Admin kann in ``fstab`` oder conf.d schon den
+Aufbau für den nächsten Boot formuliert haben. Die gemountete Wahrheit
+steht nur im Datensatz.
+
+Fehlt der Datensatz, findet stst einen gemounteten Stapel trotzdem über
+die Quelle des Overlays ``stst:<name>@<gen>`` im ``mountinfo`` und
+rekonstruiert die Definition aus der Konfiguration, mit einer Warnung.
+
+Fehlt beim Mount ein tmpfs unter ``/run`` (Boot ohne Initramfs,
+``stst-init`` vor OpenRC), legt stst ihn selbst an: ``mode=0755``,
+``nosuid``, ``nodev``, Größe 128 MByte, einstellbar mit
+``stst.runsize=`` auf der Kernel-Kommandozeile. Danach nutzt das ganze
+System diesen tmpfs; OpenRC übernimmt einen vorhandenen ``/run``-Mount
+(zu verifizieren, siehe `Offene Punkte und zu verifizierende
+Annahmen`_). Der Ort ist mit ``STST_RUN`` bzw. ``run=`` konfigurierbar.
 
 Modi
 ----
@@ -383,7 +443,7 @@ Upper-Plugins
    ``writable``.
 
 ``tmpfs``
-   Flüchtig im RAM. Größe über ``upper.size``.
+   Flüchtig im RAM. Größe und weitere Mount-Optionen über ``upper.opts``.
 
 ``zram``
    ext4 auf zram: flüchtig, komprimiert. Für knappes RAM.
@@ -558,7 +618,7 @@ Absturzanalyse
 +-----------------------------------+-------------------------------------+-----------------------------------------------------+
 | ``genSeal``, vor ``rename``       | ``N.part`` vollständig              | wie oben                                            |
 +-----------------------------------+-------------------------------------+-----------------------------------------------------+
-| nach ``rename``, vor Zeigern      | ``gen/N`` ohne Zeiger               | ``current`` alt; ``N`` verwaist, ``status`` meldet  |
+| nach ``rename``, vor Zeigern      | ``gen/N`` ohne Zeiger               | ``current`` alt; ``N`` verwaist, ``info`` meldet    |
 |                                   |                                     | sie, ``gc`` entfernt sie gemäß ``keep``             |
 +-----------------------------------+-------------------------------------+-----------------------------------------------------+
 | zwischen ``previous`` und         | ``previous`` = ``current`` = alt    | alte Generation; harmlos                            |
@@ -710,7 +770,8 @@ fstab
 | ``upper``      | ``none``, ``tmpfs``, ``zram``,             | ``tmpfs``      | Upper-Plugin                                 |
 |                | ``persist[:pfad]``                         |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``upper.size`` | Größe                                      | tmpfs-Default  | Größe des flüchtigen Uppers                  |
+| ``upper.opts`` | Liste (siehe `Listenwerte`_)               | –              | Optionen für das Upper-Plugin, bei ``tmpfs`` |
+|                |                                            |                | dessen Mount-Optionen                        |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``mode``       | ``sealed``, ``maint``                      | ``sealed``     | Betriebsmodus                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -736,13 +797,22 @@ fstab
 | ``squashfs.``  | ``xz``, ``zstd``, ``gzip``, …              | siehe unten    | Kompressor für ``mksquashfs``                |
 | ``comp``       |                                            |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``squashfs.``  | Liste                                      | –              | weitere Argumente für ``mksquashfs``         |
+| ``opts``       |                                            |                |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``hookdir``    | Pfad                                       | ``/etc/stst/`` | Verzeichnis der Datei-Hooks (siehe `Hooks`_) |
+|                |                                            | ``hooks``      |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``run``        | Pfad                                       | ``/run/stst``  | Laufzeitverzeichnis (Datensatz, Upper,       |
+|                |                                            |                | Signaldateien)                               |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``clone``      | ``auto``, ``reflink``, ``hardlink``,       | ``auto``       | Klonverfahren für ``writable``               |
 |                | ``copy``                                   |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``ptr``        | ``symlink``, ``file``, ``ubootenv``        | ``symlink``    | Zeiger-Plugin                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``ovl.*``      | OverlayFS-Optionen                         | –              | Durchreichen an OverlayFS, z. B.             |
-|                |                                            |                | ``ovl.xino=off``                             |
+| ``ovl.opts``   | Liste                                      | –              | Durchreichen an OverlayFS                    |
+|                |                                            |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``stages``     | Schichten von oben nach unten, getrennt    | aus ``upper``  | Mehrstufiger Stapel, z. B.                   |
 |                | durch ``:``                                | und ``store``  | ``tmpfs:delta:squashfs``; ersetzt ``upper``  |
@@ -757,47 +827,61 @@ fstab
 Kompressor-Defaults: Bei zwei Schichten immer ``xz``. Bei drei oder mehr
 Schichten ``zstd`` für Zwischenschichten und ``xz`` für die unterste.
 
-conf.d
-------
+Listenwerte
+-----------
 
-Ein Stapel lässt sich vollständig in der ``fstab`` beschreiben (Pflicht
-für den Root-Stapel) oder vollständig bzw. teilweise in ``/etc/conf.d``:
+Werte, die aus mehreren Elementen bestehen (``upper.opts``,
+``squashfs.opts``, ``ovl.opts``), trennen die Elemente mit ``|``. Komma
+und Leerzeichen sind durch die ``fstab`` belegt, ``:`` durch OverlayFS
+(``lowerdir=a:b``) und ``stages=``, ``=`` durch die Schlüssel.
 
-``/etc/conf.d/stst``
-   Allgemeine Werte für alle Stapel.
-``/etc/conf.d/stst.<name>``
-   Werte für einen Stapel; gleichzeitig die conf.d-Datei des
-   Multiplex-Services ``stst.<name>``.
+* Jedes Plugin setzt die Liste passend für sein Werkzeug um:
+  ``squashfs.opts=-b|1M|-no-xattrs`` wird zu den einzelnen Argumenten
+  ``-b 1M -no-xattrs`` für ``mksquashfs``; ``upper.opts=size=2g|mode=0755``
+  wird zu ``-o size=2g,mode=0755`` für ``mount``.
+* Ohne eigene Umsetzung gilt: ``|`` wird zu einem Leerzeichen, die Liste
+  also zu einzelnen Wörtern.
+* Elemente können daher keine Leerzeichen enthalten. Für util-linux
+  ``mount`` wäre ``\040`` in der ``fstab`` möglich; stst stützt sich
+  darauf nicht, weil das Verhalten von busybox ungeprüft ist.
+* Auf der Shell muss ``|`` gequotet werden: ``mount -o 'upper.opts=…'``.
+* Anführungszeichen mit Kommas werden nicht unterstützt; es gibt nur
+  diesen einen Weg.
 
-Beide sind POSIX-sh-Fragmente. Ein Schlüssel ``foo.bar`` der ``fstab``
-heißt dort ``STST_FOO_BAR``; Quelle und Mountpoint heißen
-``STST_SOURCE`` und ``STST_TARGET``. Optionen, die Leerzeichen oder Kommas
-brauchen (z. B. ``STST_SQUASHFS_OPTS``), stehen nur hier.
+conf.d (OpenRC-Welt)
+--------------------
 
-Regeln:
+Die Konfiguration eines Service-Stapels folgt OpenRC: ``openrc-run``
+liest ``/etc/rc.conf``, ``/etc/conf.d/stst`` und
+``/etc/conf.d/stst.<name>`` in dieser Reihenfolge ein, und stst
+übernimmt das Ergebnis aus der Umgebung. Woher ein Wert stammt, ist wie
+überall unter OpenRC nicht feststellbar; spätere Dateien überschreiben
+frühere.
 
-* ``STST_<KEY>`` in ``/etc/conf.d/stst`` ist eine **allgemeine Vorgabe**
-  für alle Stapel.
-* **Spezifische Quellen** eines Stapels sind: ``STST_<KEY>_<name>`` in
-  ``/etc/conf.d/stst`` (OpenRC-Stil wie ``config_eth0``), ``STST_<KEY>``
-  in ``/etc/conf.d/stst.<name>`` und die ``fstab``-Zeile. Im
-  Variablennamen steht ``_`` für jedes Zeichen von ``<name>`` außer
-  Buchstaben und Ziffern: ``STST_UPPER_kernel_src``.
-* Eine spezifische Quelle überschreibt die allgemeine Vorgabe.
-* Setzen zwei spezifische Quellen denselben Schlüssel, ist das ein
-  Fehler, auch bei gleichem Wert. Die Meldung nennt Schlüssel und beide
-  Quellen.
-* Ein Stapel existiert nur, wenn mindestens eine spezifische Quelle ihn
-  nennt.
+* Ein Schlüssel ``foo.bar`` der Optionssyntax heißt ``STST_FOO_BAR``;
+  Quelle und Mountpoint heißen ``STST_SOURCE`` und ``STST_TARGET``.
+  Listenwerte verwenden auch hier ``|``.
+* ``STST_<KEY>_<name>`` (OpenRC-Stil wie ``config_eth0``) gewinnt über
+  ``STST_<KEY>``. Im Variablennamen steht ``_`` für jedes Zeichen von
+  ``<name>`` außer Buchstaben und Ziffern: ``STST_UPPER_kernel_src``.
+* Unbekannte ``STST_*``-Variablen werden als vermutlicher Tippfehler
+  gemeldet.
+* Der Service übersetzt die Werte in den Optionsstring und ruft damit den
+  Kern auf, genau wie ``mount.stst``.
+* Alternativ verarbeitet der Service eine ``noauto``-Zeile der ``fstab``
+  gleichen Namens (``name=``). Ob conf.d-Werte eine solche Zeile ergänzen
+  dürfen, ist offen.
+* Außerhalb von ``openrc-run`` (Tests, Aufruf des Init-Scripts ohne
+  ``rc-service``) liest stst die drei Dateien selbst in derselben
+  Reihenfolge ein; das bildet OpenRC nach, ohne davon abzuweichen.
 * Stapelnamen beginnen mit einem Kleinbuchstaben und bestehen aus
-  ``a-z``, ``0-9``, ``.``, ``_``, ``-``. Damit ist ``STST_UPPER_SIZE``
+  ``a-z``, ``0-9``, ``.``, ``_``, ``-``. Damit ist ``STST_UPPER_OPTS``
   (Schlüssel) nie mit ``STST_UPPER_<name>`` zu verwechseln.
 * Ohne ``name=`` leitet sich der Name aus dem Mountpoint ab: ``/usr/src``
   wird ``usr-src``, ``/`` wird ``root``.
-* In der ``fstab`` werden ``ovl.*``-Optionen zu ``STST_OVL_OPTS``
-  zusammengefasst; Mount-Optionen wie ``noauto``, ``nofail`` und ``x-*``
-  werden ignoriert, unbekannte Optionen sind ein Fehler.
-* Wofür Hook-Funktionen in conf.d dienen sollen, ist noch zu klären.
+* Allgemeine Vorgaben aus conf.d gelten **nicht** für Stapel der
+  Mount-Welt; für diese gelten nur die eingebauten Defaults. ``info``
+  zeigt an, aus welcher Welt ein Stapel stammt.
 
 Kernel-Kommandozeile (Root-Stapel)
 ----------------------------------
@@ -816,6 +900,64 @@ Kernel-Kommandozeile (Root-Stapel)
 * Bei Root aus einer ``writable``- oder ``plain``-Generation kann
   ``/etc/conf.d/stst.root`` aus der Generation selbst gelesen werden,
   bevor das Overlay entsteht. Die Konfiguration ist damit versioniert.
+
+Hooks
+-----
+
+Hooks erweitern den Ablauf an festen Punkten. Es gibt zwei Formen, die
+nacheinander laufen:
+
+Datei-Hooks
+   Ausführbare Dateien in ``<hookdir>/<hook>/``, z. B.
+   ``/etc/stst/hooks/preCommit/50-clean-build``. Sie laufen als eigener
+   Prozess, sortiert nach Namen; die Reihenfolge lässt sich durch
+   Nummerierung steuern (``00-…`` früh, ``99-…`` spät). So können andere
+   Pakete einfach eigene Beiträge mitbringen.
+Funktions-Hooks
+   Shell-Funktion gleichen Namens in conf.d (nur OpenRC-Welt). Sie laufen
+   **nach** den Datei-Hooks; der Admin hat damit das letzte Wort.
+
++---------------------+------------------------------------------+----------------------------------------------------+
+| Hook                | Zeitpunkt                                | Beispiele                                          |
++=====================+==========================================+====================================================+
+| ``preMount``        | vor der ersten Stufe                     | auf ein langsames Store-Gerät warten, Store prüfen |
+|                     |                                          | oder entschlüsseln                                 |
++---------------------+------------------------------------------+----------------------------------------------------+
+| ``postMount``       | nach dem Overlay                         | Bind-Mounts in den Stapel (``distfiles`` wie bei   |
+|                     |                                          | ``squash_portage``), flüchtige Daten nachladen     |
++---------------------+------------------------------------------+----------------------------------------------------+
+| ``preUmount``       | vor Commit und Aushängen                 | eigene Bind-Mounts lösen, Dienste anhalten         |
++---------------------+------------------------------------------+----------------------------------------------------+
+| ``preCommit``       | nach der Belegungsprüfung, vor dem Bau   | Build-Reste und Caches entfernen; bei Portage      |
+|                     |                                          | ``emerge --sync``                                  |
++---------------------+------------------------------------------+----------------------------------------------------+
+| ``postCommit``      | nach Zeigern und ``gc``                  | neue Generation sichern, protokollieren            |
++---------------------+------------------------------------------+----------------------------------------------------+
+| ``onMountFail``     | ``current`` lässt sich nicht mounten     | konfigurierbare Reaktion: Alarm, LED, bewusst      |
+|                     |                                          | ``previous`` mounten                               |
++---------------------+------------------------------------------+----------------------------------------------------+
+| ``onDegraded``      | Overlay gescheitert, Stapel read-only    | Benachrichtigung per Syslog oder MQTT              |
++---------------------+------------------------------------------+----------------------------------------------------+
+| ``preCheckpoint``   | vor einem Checkpoint                     | wie ``preCommit``, für mehrstufige Stapel          |
++---------------------+------------------------------------------+----------------------------------------------------+
+
+Regeln:
+
+* ``pre*``-Hooks können den Schritt mit einem Exit-Code ungleich 0
+  abbrechen. ``post*``- und ``on*``-Hooks führen bei einem Fehler nur zu
+  einer Warnung.
+* Allgemeine Datei-Hooks aus ``/etc/stst/hooks`` gelten für alle Stapel;
+  ein Hook kann nach dem Stapelnamen filtern. Setzt ein Stapel ein
+  eigenes ``hookdir``, **ersetzt** es das allgemeine Verzeichnis
+  vollständig, ohne Erbe.
+* Ebenso ersetzt eine gleichnamige Funktion in ``stst.<name>`` die aus
+  ``stst``.
+* Hooks sehen das volle Bild: alle aufgelösten ``STST_*``-Werte des
+  Stapels, ``STST_HOOK`` (Name des Hooks), ``STST_GEN`` (betroffene
+  Generation), den Optionsstring und, falls vorhanden, das rohe
+  Optionsfeld der ``fstab``-Zeile (``STST_FSTAB_OPTS``).
+* Eine Validierung per Hook ist vorerst nicht vorgesehen; der
+  Erweiterungspunkt ist im Code markiert (siehe `Validierung`_).
 
 Signaldateien
 -------------
@@ -875,65 +1017,90 @@ OpenRC ein, sofern vorhanden, sonst eine schlichte Ersatzausgabe.
 Frontends
 =========
 
-``stst`` (CLI)
---------------
+Kommando ``stst`` (Mount-Welt)
+------------------------------
 
-+------------------------------+------------------------------------------------------+-------------------------------+
-| Kommando                     | Wirkung                                              | Bisher                        |
-+==============================+======================================================+===============================+
-| ``init <stapel>``            | erste Generation aus dem vorhandenen Baum erzeugen   | ``makeImage``                 |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``mount <stapel>``           | Stapel gemäß Modus mounten                           | ``start``                     |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``umount <stapel>``          | Stapel aushängen, ggf. mit Commit gemäß ``commit=``  | ``stop``                      |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``commit <stapel>``          | Commit ausführen                                     | ``squash``                    |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``checkpoint <stapel>``      | Upper als Session-Delta sichern                      | –                             |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``discard <stapel>``         | Upper bzw. ``pending`` verwerfen                     | ``revert``                    |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``status [<stapel>]``        | Modus, Generationen, Zeiger, ungesicherte Änderungen | ``hasChanges``, ``show``      |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``maint <stapel>``           | in den Wartungsmodus wechseln (Teilbäume)            | ``mnt.system.rw start``       |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``seal <stapel>``            | Wartung abschließen                                  | ``mnt.system.rw stop``        |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``validate <stapel>``        | ``valid`` auf ``current`` setzen                     | –                             |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``dump <stapel> [<gen>]``    | Generationen auflisten bzw. read-only einhängen      | –                             |
-+------------------------------+------------------------------------------------------+-------------------------------+
-| ``gc <stapel>``              | Generationen und ``.part``-Reste aufräumen           | –                             |
-+------------------------------+------------------------------------------------------+-------------------------------+
+Das Bedienwerkzeug der Mount-Welt; dasselbe Multicall-Script wie
+``mount.stst``. Ein Stapel wird über seinen Namen oder Mountpoint
+angesprochen. Für einen gemounteten Stapel gilt der Laufzeitdatensatz,
+sonst die ``fstab`` bzw. die Kernel-Kommandozeile oder eine explizite
+Definition wie bei ``mount``
+(``stst init -o store=squashfs,… <quelle> <ziel>``).
+
++-------------------------------+------------------------------------------------------+-------------------------------+
+| Kommando                      | Wirkung                                              | Bisher                        |
++===============================+======================================================+===============================+
+| ``init <stapel> [--clear]``   | erste Generation aus dem vorhandenen Baum erzeugen,  | ``makeImage``                 |
+|                               | mit ``--clear`` den Baum danach leeren               |                               |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``commit <stapel> [--force]`` | Commit im Betrieb, danach Neuaufbau                  | ``squash``                    |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``discard <stapel>``          | Änderungen verwerfen (Neuaufbau ohne Commit)         | ``revert``                    |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``info <stapel>``             | Welt, Mount-Zustand, Zeiger, Generationen,           | ``hasChanges``, ``show``      |
+|                               | Änderungen                                           |                               |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``validate <stapel>``         | ``valid`` auf ``current`` setzen                     | –                             |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``gc <stapel>``               | Generationen und ``.part``-Reste aufräumen           | –                             |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``list``                      | bekannte und gemountete Stapel                       | –                             |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``checkpoint``, ``maint``,    | spätere Ausbaustufen                                 | ``mnt.system.rw``             |
+| ``seal``, ``dump``            |                                                      |                               |
++-------------------------------+------------------------------------------------------+-------------------------------+
+
+Mounten und Aushängen erledigen ``mount`` und ``umount``.
 
 ``mount.stst`` und ``umount.stst``
 ----------------------------------
 
-Helper für ``mount(8)``. Die Quelle des Overlays wird als
-``stst:<name>@<gen>`` gesetzt; damit ist jeder Mount in
-``/proc/self/mountinfo`` selbstbeschreibend, ohne zusätzliche Zustandsdatei.
-Mit util-linux kann ``uhelper=stst`` dafür sorgen, dass ``umount``
-den Helper aufruft. Das ist Komfort, nicht Basis: busybox unterstützt es
-nicht. Ohne Helper-Unterstützung werden die Zeilen mit ``noauto``
-versehen und vom OpenRC-Service gemountet.
+Helper für ``mount(8)``. Sie werten nur ihre Argumente aus: Quelle, Ziel
+und Optionsstring, wie ``mount.nfs`` oder ``mount.cifs``. Damit
+funktioniert auch ``mount -t stst -o … <quelle> <ziel>`` ohne
+``fstab``-Zeile. Die Quelle des Overlays wird als ``stst:<name>@<gen>``
+gesetzt; damit ist jeder Mount in ``/proc/self/mountinfo``
+selbstbeschreibend.
+
+Ein Helper hat eine feste Aufrufsignatur; Kommandos wie Commit lassen
+sich darüber nicht ausdrücken. Auch ``mount -o remount`` erreicht
+``mount.stst`` nicht: ``mount`` sucht den Helper nach dem Typ im
+``mountinfo``, also ``mount.overlay`` (mit util-linux 2.39 geprüft).
+Mit util-linux kann ``uhelper=stst`` dafür sorgen, dass ``umount`` den
+Helper aufruft; das ist Komfort, nicht Basis.
 
 OpenRC-Services
 ---------------
 
-``stst``
-   Boot-Runlevel, ``need localmount``. Mountet ``stst``-Zeilen der
-   ``fstab`` in Reihenfolge, beim Stop Commit gemäß ``commit=`` in
-   umgekehrter Reihenfolge.
+``stst.<name>`` (Multiplex)
+   ``start`` und ``stop`` für Service-Stapel; das Init-Script ist das
+   Bedienwerkzeug der OpenRC-Welt. Zusatzkommandos, jeweils mit
+   Hilfetext über ``description_<kommando>``:
+
+   ``init``, ``init_clear``
+      Erste Generation, ohne bzw. mit Leeren des Baums.
+   ``commit``, ``commit_force``
+      Commit im Betrieb; ``commit_force`` auch ohne Änderungen.
+   ``discard``, ``info``, ``validate``, ``gc``
+      Wie beim Kommando ``stst``.
+
+   ``status`` bleibt das eingebaute Kommando von ``openrc-run``.
+   ``openrc-run`` reicht keine Argumente an Zusatzkommandos durch;
+   Varianten sind daher eigene Kommandos.
 
 ``stst-shutdown``
-   Shutdown-Runlevel, nach ``killprocs``, vor ``mount-ro``. Commit für
-   Stapel, die beim Stop von ``stst`` belegt waren, insbesondere ``/``.
+   Shutdown-Runlevel, nach ``killprocs``, vor ``mount-ro``. Kümmert sich
+   um alle noch gemounteten Stapel mit Kennzeichen ``stst:<name>@<gen>``,
+   aus beiden Welten, anhand ihres Laufzeitdatensatzes: Commit gemäß
+   ``commit=`` und Signaldateien, danach Aushängen. Insbesondere ``/``.
 
 ``stst-validate``
-   Default-Runlevel, spät. Setzt ``valid`` für alle Stapel.
+   Default-Runlevel, spät. Setzt ``valid`` für Stapel mit
+   ``validate=mount``.
 
 ``stst-init``
-   ``init=``-Wrapper für den Root-Stapel (siehe unten).
+   ``init=``-Wrapper für den Root-Stapel (siehe unten); gehört zur
+   Mount-Welt.
 
 
 Root-Stapel und Bootkette
@@ -1138,8 +1305,12 @@ Ausbaustufen
 Fundament
 ---------
 
-* ``core.sh``, Dispatcher, Konfiguration aus ``fstab`` und
-  ``/etc/conf.d/stst[.<name>]``.
+* ``core.sh``, Dispatcher; zunächst Konfiguration aus ``fstab`` und
+  ``/etc/conf.d/stst[.<name>]`` mit Herkunftsprüfung.
+* Umbau auf die zwei Welten (siehe `Zwei Welten`_): Optionsstring als
+  einziges Definitionsformat, Listenwerte mit ``|``, Laufzeitdatensatz,
+  conf.d nach OpenRC, Init-Script als Bedienwerkzeug der OpenRC-Welt,
+  Kommando ``info``.
 * Store ``squashfs`` mit Generationen, Zeiger ``symlink``, Upper
   ``tmpfs`` und ``none``.
 * CLI und Multiplex-Service ``stst.<name>``.
@@ -1150,8 +1321,11 @@ Fundament
 Root (RPi, Alpine)
 ------------------
 
-Wird parallel zum Fundament begonnen, nutzt dieselbe Bibliothek.
+Folgt auf das Fundament, nutzt dieselbe Bibliothek.
 
+* ``mount.stst`` (Voraussetzung für die Mount-Welt) und
+  ``stst-shutdown``.
+* tmpfs unter ``/run`` anlegen, falls er fehlt.
 * Store ``plain`` (ersetzt ``mnt.system.rw`` und das Verhalten von
   ``init-overlay``).
 * ``stst-init`` als Stufe nach dem Root-Mount mit Modi ``sealed`` und
@@ -1178,7 +1352,7 @@ Mehrstufige Stapel
 Integration
 -----------
 
-* ``mount.stst``, ``uhelper``, Sammel-Service für ``fstab``-Zeilen.
+* ``uhelper``, Hooks.
 * Upper ``persist`` und ``zram``, Store ``erofs``.
 * Initramfs-Hook-Modus (initramfs-tools, dracut, Alpine).
 * Fold zwischen Delta-Schichten (Stapel mit mehr als drei Stufen).
@@ -1241,22 +1415,24 @@ andere Dateisysteme gemountet sind.
 Offene Punkte und zu verifizierende Annahmen
 ============================================
 
-* Ruft busybox ``mount`` Helper der Form ``mount.<typ>`` auf? Davon hängt
-  ab, ob ``noauto`` plus Service der Regelfall wird.
 * Reicht das Alpine-Initramfs ``init=`` an das gemountete Root weiter?
   Wie verhält sich ``overlaytmpfs`` dazu?
 * Reihenfolge ``killprocs`` und ``mount-ro`` im OpenRC-Shutdown-Runlevel
   auf Alpine und Gentoo.
 * ``mv -T`` und ``sync <datei>`` in der eingesetzten busybox-Version.
-* Ruft ``mount -o remount,ro`` (z. B. aus OpenRCs ``mount-ro``) einen
-  Helper ``mount.stst`` auf? Vermutlich nicht, da der Kernel den Typ
-  ``overlay`` meldet. Davon hängt ab, ob ein verweigerter Commit dort
-  nachgeholt werden kann oder nur in ``stst-shutdown``.
+* busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
+  der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
+  weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper
+  auf und reicht den String unverändert weiter.)
+* Legt das Alpine-Initramfs (``mkinitfs``) einen tmpfs unter ``/run`` an
+  und nimmt ihn in die neue Wurzel mit? Übernimmt OpenRC einen beim
+  Start bereits gemounteten ``/run`` unverändert (Alpine, Gentoo)?
+* Darf ein Service-Stapel, der eine ``noauto``-Zeile der ``fstab``
+  verarbeitet, zusätzlich Werte aus conf.d übernehmen?
 * Belegter Teilbaum beim Stop mit ``commit=shutdown``: Fundament
   verweigert und protokolliert.
 * Validierung: Plugin, Hintergrundlauf, manuelle Bestätigung, Prüfung
   über ``unsquashfs -s`` hinaus.
-* Zweck von Hook-Funktionen in conf.d.
 * ``hardlink``-Klone im direkten ``maint``-Modus: zulassen mit Warnung,
   oder dort immer ``copy`` bzw. Overlay mit persistentem Upper erzwingen?
 * Root-Generationen auf dem RPi: Bootstrap-Verzeichnis auf einer
