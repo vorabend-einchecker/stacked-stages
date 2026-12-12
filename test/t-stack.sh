@@ -1,10 +1,10 @@
 # shellcheck shell=sh
-# STST_* wertet stackSetup aus.
+# STST_* is evaluated by stackSetup.
 # shellcheck disable=SC2034
 #
-# lib/stst/stack.sh: Aufbau, Wiederholung, Commit mit Neuaufbau,
-# Belegung, Aushängen mit und ohne Commit, Signaldateien, Notbetrieb.
-# Braucht root, Loop-Devices, squashfs und overlay.
+# lib/stst/stack.sh: mount, repeated mount, commit with remount, busy
+# stack, unmount with and without commit, signal files, degraded mode.
+# Needs root, loop devices, squashfs and overlay.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -22,12 +22,12 @@ mkdir -p "$STST_SOURCE" "$STST_TARGET"
 
 stackSetup || testFail "stackSetup"
 
-# Erste Generation aus einem Verzeichnis (später "stst init").
+# First generation from a directory (what "stst init" does).
 stInit=$(testTmpDir)
-echo A >"$stInit/datei"
-coreCommit "$stInit" >/dev/null 2>&1 || testFail "erste Generation"
+echo A >"$stInit/file"
+coreCommit "$stInit" >/dev/null 2>&1 || testFail "first generation"
 
-# stCount <typ>: Anzahl Mounts dieses Typs am Ziel.
+# stCount <type>: number of mounts of this type at the target.
 stCount() {
 	coreMountsAt "$STST_TARGET" | grep -c "^$1 "
 }
@@ -36,121 +36,131 @@ stQuiet() {
 	"$@" >/dev/null 2>&1
 }
 
-# --- Aufbau und Wiederholung -------------------------------------------
+# --- mount and repeated mount ------------------------------------------
 
-assertStatus 0 "Aufbau" stQuiet stackMount
-assertEq A "$(cat "$STST_TARGET/datei")" "Inhalt nach Aufbau"
-assertEq "overlay stst:t@00001" "$(coreTopMount "$STST_TARGET")" "Overlay-Quelle"
-assertStatus 0 "wiederholter Aufbau" stQuiet stackMount
-assertEq 1 "$(stCount squashfs)" "eine Generation nach Wiederholung"
-assertEq 1 "$(stCount overlay)" "ein Overlay nach Wiederholung"
+assertStatus 0 "mount" stQuiet stackMount
+assertEq A "$(cat "$STST_TARGET/file")" "content after mount"
+assertEq "overlay stst:t@00001" "$(coreTopMount "$STST_TARGET")" "overlay source"
+assertStatus 0 "repeated mount" stQuiet stackMount
+assertEq 1 "$(stCount squashfs)" "one generation after repeated mount"
+assertEq 1 "$(stCount overlay)" "one overlay after repeated mount"
 
 stOut=$(stackMount 2>&1)
 case $stOut in
 *'Generation 00001 (read-only)'*'[ ok ]'*) ;;
-*) testFail "stufenweise Meldung fehlt: $stOut" ;;
+*) testFail "step message missing: $stOut" ;;
 esac
 
-# --- Commit im Betrieb -------------------------------------------------
+# --- commit while running ----------------------------------------------
 
-echo B >"$STST_TARGET/datei"
-assertStatus 0 "Commit" stQuiet stackCommit
-assertEq "overlay stst:t@00002" "$(coreTopMount "$STST_TARGET")" "Neuaufbau auf Generation 2"
-assertEq B "$(cat "$STST_TARGET/datei")" "Inhalt nach Commit"
-assertStatus 0 "Upper nach Commit leer" upperCall isEmpty
-assertEq 00002 "$(storeCall genList)" "alte Generation verworfen"
+echo B >"$STST_TARGET/file"
+assertStatus 0 "commit" stQuiet stackCommit
+assertEq "overlay stst:t@00002" "$(coreTopMount "$STST_TARGET")" "remounted on generation 2"
+assertEq B "$(cat "$STST_TARGET/file")" "content after commit"
+assertStatus 0 "upper empty after commit" upperCall isEmpty
+assertEq 00002 "$(storeCall genList)" "old generation discarded"
 
-assertStatus 0 "Commit ohne Änderungen" stQuiet stackCommit
-assertEq 00002 "$(corePtrGet current)" "keine neue Generation ohne Änderungen"
-assertStatus 0 "erzwungener Commit" stQuiet stackCommit force
+assertStatus 0 "commit without changes" stQuiet stackCommit
+assertEq 00002 "$(corePtrGet current)" "no new generation without changes"
+assertStatus 0 "forced commit" stQuiet stackCommit force
 assertEq 00003 "$(corePtrGet current)" "commit force"
 
-# Belegter Stapel: Commit wird verweigert.
-echo C >"$STST_TARGET/datei"
+# Busy stack: the commit is refused.
+echo C >"$STST_TARGET/file"
 (cd "$STST_TARGET" && exec sleep 30) &
 stPid=$!
 sleep 1
-assertStatus 1 "Commit bei Belegung" stQuiet stackCommit
-assertEq 00003 "$(corePtrGet current)" "keine Generation bei Belegung"
+assertStatus 1 "commit while busy" stQuiet stackCommit
+assertEq 00003 "$(corePtrGet current)" "no generation while busy"
 kill "$stPid"
 wait "$stPid" 2>/dev/null
 
-# --- Aushängen und Signaldateien ---------------------------------------
+# --- unmount and signal files ------------------------------------------
 
 STST_COMMIT=manual
-assertStatus 0 "Aushängen ohne Commit" stQuiet stackUmount
-assertEq 0 "$(coreMountsAt "$STST_TARGET" | wc -l | tr -d ' ')" "nichts mehr gemountet"
-assertEq 00003 "$(corePtrGet current)" "commit=manual committet nicht"
+assertStatus 0 "unmount without commit" stQuiet stackUmount
+assertEq 0 "$(coreMountsAt "$STST_TARGET" | wc -l | tr -d ' ')" "nothing mounted any more"
+assertEq 00003 "$(corePtrGet current)" "commit=manual does not commit"
 stQuiet stackMount
-assertEq B "$(cat "$STST_TARGET/datei")" "Änderung verworfen"
+assertEq B "$(cat "$STST_TARGET/file")" "change discarded"
 
 STST_COMMIT=shutdown
-echo D >"$STST_TARGET/datei"
-assertStatus 0 "Aushängen mit Commit" stQuiet stackUmount
+echo D >"$STST_TARGET/file"
+assertStatus 0 "unmount with commit" stQuiet stackUmount
 assertEq 00004 "$(corePtrGet current)" "commit=shutdown"
 stQuiet stackMount
-assertEq D "$(cat "$STST_TARGET/datei")" "Inhalt nach Shutdown-Commit"
+assertEq D "$(cat "$STST_TARGET/file")" "content after shutdown commit"
 
-echo E >"$STST_TARGET/datei"
+echo E >"$STST_TARGET/file"
 mkdir -p "$STST_RUN/t"
 : >"$STST_RUN/t/nocommit"
 stQuiet stackUmount
-assertEq 00004 "$(corePtrGet current)" "nocommit unter /run"
-[ -e "$STST_RUN/t/nocommit" ] && testFail "flüchtiges nocommit wird nicht verbraucht"
+assertEq 00004 "$(corePtrGet current)" "nocommit below /run"
+[ -e "$STST_RUN/t/nocommit" ] && testFail "volatile nocommit is not consumed"
 
 STST_COMMIT=manual
 stQuiet stackMount
-echo F >"$STST_TARGET/datei"
+echo F >"$STST_TARGET/file"
 : >"$STST_SOURCE/commit-requested"
 stQuiet stackUmount
 assertEq 00005 "$(corePtrGet current)" "commit-requested"
-[ -e "$STST_SOURCE/commit-requested" ] && testFail "commit-requested bleibt liegen"
+[ -e "$STST_SOURCE/commit-requested" ] && testFail "commit-requested is left behind"
 
 STST_COMMIT=shutdown
 stQuiet stackMount
-echo G >"$STST_TARGET/datei"
+echo G >"$STST_TARGET/file"
 : >"$STST_SOURCE/nocommit"
 stQuiet stackUmount
-assertEq 00005 "$(corePtrGet current)" "dauerhaftes nocommit"
+assertEq 00005 "$(corePtrGet current)" "persistent nocommit"
+
+# commit-requested takes precedence over both kinds of nocommit.
+stQuiet stackMount
+echo H >"$STST_TARGET/file"
+mkdir -p "$STST_RUN/t"
+: >"$STST_RUN/t/nocommit"
+: >"$STST_SOURCE/commit-requested"
+stQuiet stackUmount
+assertEq 00006 "$(corePtrGet current)" "commit-requested over nocommit"
+[ -e "$STST_SOURCE/commit-requested" ] && testFail "commit-requested is left behind"
 rm -f "$STST_SOURCE/nocommit"
 STST_COMMIT=manual
 
-# --- Notbetrieb: Overlay scheitert -------------------------------------
+# --- degraded mode: the overlay fails ----------------------------------
 
-STST_OVL_OPTS=gibtsnicht
-assertStatus 0 "onerror=ro: Warnung" stQuiet stackMount
-assertEq F "$(cat "$STST_TARGET/datei")" "Generation read-only sichtbar"
-if (echo X >"$STST_TARGET/datei") 2>/dev/null; then
-	testFail "Notbetrieb ist beschreibbar"
+STST_OVL_OPTS=doesnotexist
+assertStatus 0 "onerror=ro: warning" stQuiet stackMount
+assertEq H "$(cat "$STST_TARGET/file")" "generation visible read-only"
+if (echo X >"$STST_TARGET/file") 2>/dev/null; then
+	testFail "degraded stack is writable"
 fi
 STST_ONERROR=fail
-assertStatus 1 "onerror=fail: Fehler" stQuiet stackMount
+assertStatus 1 "onerror=fail: error" stQuiet stackMount
 unset STST_OVL_OPTS STST_ONERROR
-assertStatus 0 "Wiederholung nach Behebung" stQuiet stackMount
-assertEq "overlay stst:t@00005" "$(coreTopMount "$STST_TARGET")" "Overlay nach Wiederholung"
+assertStatus 0 "repeated mount after the fix" stQuiet stackMount
+assertEq "overlay stst:t@00006" "$(coreTopMount "$STST_TARGET")" "overlay after repeated mount"
 stQuiet stackUmount
 
-# --- Upper none --------------------------------------------------------
+# --- upper none --------------------------------------------------------
 
 STST_UPPER=none
 stackSetup
-assertStatus 0 "Aufbau ohne Upper" stQuiet stackMount
-assertEq squashfs "$(coreTopMount "$STST_TARGET" | cut -d' ' -f1)" "nur die Generation"
-assertStatus 0 "Abbau ohne Upper" stQuiet stackUmount
+assertStatus 0 "mount without upper" stQuiet stackMount
+assertEq squashfs "$(coreTopMount "$STST_TARGET" | cut -d' ' -f1)" "generation only"
+assertStatus 0 "unmount without upper" stQuiet stackUmount
 STST_UPPER=tmpfs
 stackSetup
 
-# --- Fehlerfälle -------------------------------------------------------
+# --- error cases -------------------------------------------------------
 
-mv "$STST_SOURCE/current" "$STST_SOURCE/current.weg"
-assertStatus 1 "Aufbau ohne current" stQuiet stackMount
-assertEq 0 "$(coreMountsAt "$STST_TARGET" | wc -l | tr -d ' ')" "ohne current nichts gemountet"
-mv "$STST_SOURCE/current.weg" "$STST_SOURCE/current"
+mv "$STST_SOURCE/current" "$STST_SOURCE/current.away"
+assertStatus 1 "mount without current" stQuiet stackMount
+assertEq 0 "$(coreMountsAt "$STST_TARGET" | wc -l | tr -d ' ')" "nothing mounted without current"
+mv "$STST_SOURCE/current.away" "$STST_SOURCE/current"
 
 STST_SOURCE=$STST_TARGET/store
-assertStatus 1 "Store im Stapel" stQuiet stackSetup
+assertStatus 1 "store inside the stack" stQuiet stackSetup
 STST_SOURCE=$stBase/store
-STST_TARGET=relativ
-assertStatus 1 "relativer Pfad" stQuiet stackSetup
+STST_TARGET=relative
+assertStatus 1 "relative path" stQuiet stackSetup
 
 testDone

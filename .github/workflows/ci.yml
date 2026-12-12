@@ -13,11 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Werkzeuge installieren
+      - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck devscripts
       - name: shellcheck
         run: shellcheck sbin/stst openrc/stst.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
-      # Ohne -p: Debian-Policy-Modus, erlaubt "local" (Projektentscheidung).
+      # Without -p: Debian policy mode, allows "local" (project decision).
       - name: checkbashisms
         run: checkbashisms -f sbin/stst openrc/stst.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
 
@@ -29,14 +29,14 @@ jobs:
         shell: [dash, "busybox ash"]
     steps:
       - uses: actions/checkout@v4
-      - name: Shells installieren
+      - name: Install shells
         run: sudo apt-get update && sudo apt-get install -y dash busybox squashfs-tools psmisc
       - name: Tests (${{ matrix.shell }})
         env:
           STST_SHELL: ${{ matrix.shell }}
         run: sh test/run.sh
-      # Mount-Tests (Loop, squashfs, overlay) brauchen root.
-      - name: Tests als root (${{ matrix.shell }})
+      # Mount tests (loop, squashfs, overlay) need root.
+      - name: Tests as root (${{ matrix.shell }})
         run: sudo env STST_SHELL="${{ matrix.shell }}" sh test/run.sh
 
   test-alpine:
@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.12 ist die vereinbarte Untergrenze.
+        # 3.12 is the agreed minimum version.
         alpine: ["3.12", "latest"]
     steps:
       - uses: actions/checkout@v4

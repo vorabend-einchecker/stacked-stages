@@ -1,17 +1,17 @@
 #!/sbin/openrc-run
 # shellcheck shell=sh
-# Die Variablen wertet openrc-run aus.
+# The variables are evaluated by openrc-run.
 # shellcheck disable=SC2034,SC2119
 #
-# stst – Stacked Stages, Multiplex-Service für einen Stapel
+# stst - Stacked Stages, multiplexed service for one stack
 #
-# Installation als /etc/init.d/stst, je Stapel ein Symlink:
+# Install as /etc/init.d/stst, with one symlink per stack:
 #
 #   ln -s stst /etc/init.d/stst.kernel-src
 #   rc-update add stst.kernel-src boot
 #
-# Konfiguration in /etc/conf.d/stst (Vorgaben), /etc/conf.d/stst.<name>
-# und/oder der fstab-Zeile des Stapels (siehe doc/design.rst).
+# Configuration in /etc/conf.d/stst (defaults), /etc/conf.d/stst.<name>
+# and/or the fstab line of the stack (see doc/design.rst).
 #
 # SPDX-License-Identifier: GPL-2.0-only
 

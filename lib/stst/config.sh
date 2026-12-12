@@ -1,41 +1,40 @@
 # shellcheck shell=sh
 #
-# stst – Konfiguration aus fstab und /etc/conf.d
+# stst - configuration from fstab and /etc/conf.d
 #
-# Ein Stapel wird beschrieben durch:
+# A stack is described by:
 #
-#   /etc/conf.d/stst            allgemeine Vorgaben (STST_<KEY>) und
-#                               stapelspezifische Werte (STST_<KEY>_<name>)
-#   /etc/conf.d/stst.<name>     stapelspezifische Werte (STST_<KEY>)
-#   fstab, Typ "stst"           stapelspezifische Werte (Optionen)
+#   /etc/conf.d/stst            general defaults (STST_<KEY>) and
+#                               stack-specific values (STST_<KEY>_<name>)
+#   /etc/conf.d/stst.<name>     stack-specific values (STST_<KEY>)
+#   fstab, type "stst"          stack-specific values (options)
 #
-# Regeln (doc/design.rst, Abschnitt "conf.d"):
+# Rules (doc/design.rst, section "conf.d"):
 #
-#   * Allgemeine Vorgaben gelten, solange keine spezifische Quelle den
-#     Schlüssel setzt.
-#   * Spezifische Quellen sind: STST_<KEY>_<name> in conf.d/stst,
-#     conf.d/stst.<name> und die fstab-Zeile. Setzen zwei davon denselben
-#     Schlüssel, ist das ein Fehler ("beißen").
+#   * General defaults apply as long as no specific source sets the key.
+#   * Specific sources are: STST_<KEY>_<name> in conf.d/stst,
+#     conf.d/stst.<name> and the fstab line. A key set more than once by
+#     specific sources is an error, even with equal values.
 #
-# <name> wird in Variablennamen mit "_" statt aller Zeichen außer
-# Buchstaben und Ziffern geschrieben: kernel-src -> STST_UPPER_kernel_src.
-# Stapelnamen beginnen mit einem Kleinbuchstaben; damit kann der
-# Namensteil nie mit einem Schlüssel wie UPPER_SIZE verwechselt werden.
+# In variable names, <name> is written with "_" in place of every
+# character other than letters and digits: kernel-src ->
+# STST_UPPER_kernel_src. Stack names start with a lowercase letter, so
+# the name part can never be mistaken for a key such as UPPER_SIZE.
 #
-# Ergebnis von configLoad: STST_NAME und alle STST_<KEY>; nicht gesetzte
-# Schlüssel sind leer. Danach übernimmt stackSetup.
+# Result of configLoad: STST_NAME and all STST_<KEY>; keys that are not
+# set are empty. stackSetup takes over from there.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
-# Schlüssel, die eine Konfiguration setzen darf.
+# Keys a configuration may set.
 configKeys='SOURCE TARGET STORE UPPER UPPER_SIZE UPPER_PATH LOWER MODE COMMIT'
 configKeys="$configKeys KEEP GC VALIDATE PTR ONERROR RUN SQUASHFS_COMP"
 configKeys="$configKeys SQUASHFS_OPTS OVL_OPTS"
 
-# fstab-Optionen, die mount(8) gehören und von stst ignoriert werden.
+# fstab options that belong to mount(8) and are ignored by stst.
 configMountOpts='defaults auto noauto nofail _netdev user nouser users'
 
-# Optionen aus dem Design, die das Fundament noch nicht umsetzt.
+# Options from the design that this stage does not implement yet.
 configLaterOpts='stages checkpoint fold.max clone'
 
 # configIsStackName <name>
@@ -46,17 +45,17 @@ configIsStackName() {
 	return 0
 }
 
-# configVarSuffix <name>: Namensteil für Variablennamen.
+# configVarSuffix <name>: name part for variable names.
 configVarSuffix() {
 	printf '%s\n' "$1" | tr -c 'a-zA-Z0-9\n' '_'
 }
 
-# configSplitOpts <optionen>: kommagetrennte Optionen, je eine Zeile.
+# configSplitOpts <options>: comma-separated options, one per line.
 configSplitOpts() {
 	printf '%s\n' "$1" | tr ',' '\n'
 }
 
-# configOptName <optionen>: Wert von name= oder leer.
+# configOptName <options>: value of name= or empty.
 configOptName() {
 	local o
 	while IFS= read -r o; do
@@ -80,11 +79,11 @@ configKeyFromOpt() {
 	printf '%s\n' "$1" | tr 'a-z.' 'A-Z_'
 }
 
-# configReadFile <datei> [<suffix>]
+# configReadFile <file> [<suffix>]
 #
-# Liest ein conf.d-Fragment in einer Subshell und gibt für jeden gesetzten
-# Schlüssel eine Zeile "<KEY>=<wert>" aus. Mit <suffix> zusätzlich die
-# stapelspezifischen Werte STST_<KEY>_<suffix> als "@<KEY>=<wert>".
+# Sources a conf.d fragment in a subshell and prints one line
+# "<KEY>=<value>" for every key it sets. With <suffix>, it also prints the
+# stack-specific values STST_<KEY>_<suffix> as "@<KEY>=<value>".
 configReadFile() {
 	(
 		for configK in $configKeys; do
@@ -95,7 +94,7 @@ configReadFile() {
 		. "$1" || exit 1
 		for configK in $configKeys; do
 			eval "configSet=\${STST_$configK+x} configVal=\${STST_$configK-}"
-			# shellcheck disable=SC2154 # per eval gesetzt
+			# shellcheck disable=SC2154 # set by eval
 			[ -n "$configSet" ] && printf '%s=%s\n' "$configK" "$configVal"
 			if [ -n "${2:-}" ]; then
 				eval "configSet=\${STST_${configK}_$2+x} configVal=\${STST_${configK}_$2-}"
@@ -108,9 +107,9 @@ configReadFile() {
 
 # configFstabLine <name>
 #
-# Sucht in der fstab die stst-Zeile des Stapels (name= oder aus dem
-# Mountpoint abgeleitet) und gibt sie als "<quelle> <ziel> <optionen>"
-# aus. Exit-Code 1, wenn es keine gibt; 2 bei mehreren.
+# Finds the stst line of the stack in fstab (by name= or derived from the
+# mount point) and prints it as "<source> <target> <options>". Exit code 1
+# if there is none, 2 if there are several.
 configFstabLine() {
 	local spec file type opts rest name found
 	found=
@@ -131,10 +130,10 @@ configFstabLine() {
 	printf '%s\n' "$found"
 }
 
-# configFstabValues <quelle> <ziel> <optionen>
+# configFstabValues <source> <target> <options>
 #
-# Gibt die fstab-Werte als "<KEY>=<wert>" aus. Unbekannte Optionen sind
-# ein Fehler; ovl.*-Optionen werden zu OVL_OPTS zusammengefasst.
+# Prints the fstab values as "<KEY>=<value>". Unknown options are an
+# error; ovl.* options are combined into OVL_OPTS.
 configFstabValues() {
 	local o k v ovl
 	case "$1$2" in
@@ -197,8 +196,8 @@ EOT
 
 # configLoad <name>
 #
-# Setzt STST_NAME und STST_<KEY> für den Stapel <name> und meldet
-# Widersprüche zwischen spezifischen Quellen als Fehler.
+# Sets STST_NAME and STST_<KEY> for the stack <name> and reports keys set
+# by more than one specific source as errors.
 configLoad() {
 	local name suffix dir general special fstab line k v src rc configSrc
 	name=$1
@@ -227,14 +226,14 @@ configLoad() {
 	line=$(configFstabLine "$name")
 	case $? in
 	0)
-		# Felder bewusst zerlegen.
+		# Split the fields on purpose.
 		# shellcheck disable=SC2086
 		fstab=$(configFstabValues $line) || return 1
 		;;
 	1) ;;
 	*) return 1 ;;
 	esac
-	# Bekannt ist ein Stapel nur durch eine spezifische Quelle.
+	# A stack exists only if a specific source names it.
 	case "
 $general" in
 	*"
@@ -248,23 +247,29 @@ $general" in
 	esac
 
 	rc=0
-	# shellcheck disable=SC2034 # wertet stackSetup aus
+	# shellcheck disable=SC2034 # evaluated by stackSetup
 	STST_NAME=$name
 	for k in $configKeys; do
 		src=
 		v=
-		# Allgemeine Vorgabe.
+		# General default.
 		if configPick "$general" "$k"; then
 			v=$configPicked
 		fi
-		# Spezifische Quellen: höchstens eine.
+		# Specific sources: at most one.
 		if configPick "$general" "@$k"; then
 			src="$dir/stst (STST_${k}_$suffix)"
 			v=$configPicked
 		fi
 		for configSrc in "special:$dir/stst.$name" "fstab:${STST_FSTAB:-/etc/fstab}"; do
 			case $configSrc in
-			special:*) configPick "$special" "$k" || configPick "$special" "@$k" || continue ;;
+			special:*)
+				if configPick "$special" "$k" && configPick "$special" "@$k"; then
+					eerror "Stack $name: $k is set twice in ${configSrc#*:} (STST_$k and STST_${k}_$suffix)"
+					rc=1
+				fi
+				configPick "$special" "$k" || configPick "$special" "@$k" || continue
+				;;
 			fstab:*) configPick "$fstab" "$k" || continue ;;
 			esac
 			if [ -n "$src" ]; then
@@ -279,8 +284,8 @@ $general" in
 	return $rc
 }
 
-# configPick <werte> <key>: Wert des Schlüssels nach configPicked.
-# Erfolgreich, wenn der Schlüssel in <werte> vorkommt (letzter gilt).
+# configPick <values> <key>: value of the key into configPicked.
+# Succeeds if the key occurs in <values> (the last one wins).
 configPick() {
 	local line found
 	found=1
@@ -298,7 +303,7 @@ EOT
 	return $found
 }
 
-# configList: Namen aller Stapel aus fstab und conf.d, je eine Zeile.
+# configList: names of all stacks from fstab and conf.d, one per line.
 configList() {
 	local spec file type opts rest name f
 	{

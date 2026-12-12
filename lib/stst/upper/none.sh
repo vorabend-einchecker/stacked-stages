@@ -1,9 +1,9 @@
 # shellcheck shell=sh
 #
-# stst – Upper-Plugin "none"
+# stst - upper plugin "none"
 #
-# Keine Arbeitsschicht: Der Stapel ist die Generation selbst, read-only.
-# Es gibt nichts zu committen.
+# No working stage: the stack is the generation itself, read-only. There
+# is nothing to commit.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 

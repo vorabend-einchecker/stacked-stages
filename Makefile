@@ -1,6 +1,6 @@
-# stst – Installation
+# stst - installation
 #
-#   make install DESTDIR=/pfad PREFIX=/usr
+#   make install DESTDIR=/path PREFIX=/usr
 #
 # SPDX-License-Identifier: GPL-2.0-only
 

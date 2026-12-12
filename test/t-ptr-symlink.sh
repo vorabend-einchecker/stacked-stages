@@ -1,9 +1,8 @@
 # shellcheck shell=sh
-# storePlugin und ptrPlugin wertet der Kern aus.
+# storePlugin and ptrPlugin are evaluated by the core.
 # shellcheck disable=SC2034
 #
-# lib/stst/ptr/symlink.sh: Setzen, Lesen, Entfernen, abgebrochene
-# Umsetzung.
+# lib/stst/ptr/symlink.sh: set, get, delete, aborted pointer change.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -13,30 +12,30 @@ storePlugin=squashfs
 ptrPlugin=symlink
 ptrStore=$(testTmpDir)
 
-assertStatus 1 "get ohne Zeiger" ptrCall get "$ptrStore" current
+assertStatus 1 "get without pointer" ptrCall get "$ptrStore" current
 
 ptrCall set "$ptrStore" current 00001
-assertEq gen/00001.sqfs "$(readlink "$ptrStore/current")" "relatives Ziel"
-assertEq 00001 "$(ptrCall get "$ptrStore" current)" "get nach set"
+assertEq gen/00001.sqfs "$(readlink "$ptrStore/current")" "relative target"
+assertEq 00001 "$(ptrCall get "$ptrStore" current)" "get after set"
 
 ptrCall set "$ptrStore" current 00002
-assertEq 00002 "$(ptrCall get "$ptrStore" current)" "get nach Umsetzen"
+assertEq 00002 "$(ptrCall get "$ptrStore" current)" "get after change"
 
-# Ein regulärer Eintrag ist kein Zeiger.
+# A regular file is not a pointer.
 : >"$ptrStore/valid"
-assertStatus 1 "get auf reguläre Datei" ptrCall get "$ptrStore" valid
+assertStatus 1 "get on regular file" ptrCall get "$ptrStore" valid
 rm -f "$ptrStore/valid"
 
-# Abbruch zwischen ln und mv: alter Zeiger bleibt, Rest wird aufgeräumt.
-assertStatus 99 "Abbruch bei ptrLink.current" \
+# Abort between ln and mv: the old pointer stays, the rest is cleaned up.
+assertStatus 99 "abort at ptrLink.current" \
 	testWithFault ptrLink.current ptrCall set "$ptrStore" current 00003
-assertEq 00002 "$(ptrCall get "$ptrStore" current)" "Zeiger nach Abbruch"
-[ -L "$ptrStore/.current.tmp" ] || testFail "temporärer Symlink fehlt nach Abbruch"
+assertEq 00002 "$(ptrCall get "$ptrStore" current)" "pointer after abort"
+[ -L "$ptrStore/.current.tmp" ] || testFail "temporary symlink missing after abort"
 ptrCall clean "$ptrStore"
-[ -L "$ptrStore/.current.tmp" ] && testFail "clean entfernt temporären Symlink nicht"
+[ -L "$ptrStore/.current.tmp" ] && testFail "clean does not remove the temporary symlink"
 
-# Zeiger auf Verzeichnis-Generationen (spätere writable-Stores) brauchen
-# "mv -T"; ohne diese Option wird der Teil übersprungen.
+# Pointers to directory generations (later writable stores) need
+# "mv -T"; without that option this part is skipped.
 store_dirstore_caps() { echo writable; }
 store_dirstore_genRel() { printf 'gen/%s\n' "$1"; }
 ptrMvT=$(testTmpDir)
@@ -48,16 +47,16 @@ if mv -T "$ptrMvT/a" "$ptrMvT/b" 2>/dev/null; then
 	ptrCall set "$ptrDirStore" current 00001
 	ptrCall set "$ptrDirStore" current 00002
 	assertEq gen/00002 "$(readlink "$ptrDirStore/current")" \
-		"Umsetzen bei Verzeichnis-Ziel"
+		"change with directory target"
 	[ -e "$ptrDirStore/gen/00001/current" ] &&
-		testFail "Symlink wurde ins alte Ziel verschoben"
+		testFail "symlink was moved into the old target"
 	storePlugin=squashfs
 else
-	printf '  übersprungen: mv -T nicht verfügbar\n' >&2
+	printf '  skipped: mv -T not available\n' >&2
 fi
 
 ptrCall del "$ptrStore" current
-[ -L "$ptrStore/current" ] && testFail "del entfernt den Zeiger nicht"
-assertStatus 0 "del ohne Zeiger" ptrCall del "$ptrStore" current
+[ -L "$ptrStore/current" ] && testFail "del does not remove the pointer"
+assertStatus 0 "del without pointer" ptrCall del "$ptrStore" current
 
 testDone

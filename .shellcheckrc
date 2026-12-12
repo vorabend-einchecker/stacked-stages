@@ -1,8 +1,8 @@
-# Gemeinsame Einstellungen für shellcheck (lokal und in der CI).
+# Common shellcheck settings (local and in CI).
 shell=sh
 external-sources=true
 source-path=SCRIPTDIR
-# Einfache Anführungszeichen um "sh -c"-Programme sind hier Absicht.
+# Single quotes around "sh -c" programs are intentional here.
 disable=SC2016
-# "local" ist Projektentscheidung (doc/design.rst, Konventionen).
+# "local" is a project decision (doc/design.rst, conventions).
 disable=SC3043

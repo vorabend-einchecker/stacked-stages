@@ -1,27 +1,27 @@
 # shellcheck shell=sh
 #
-# stst – Stacked Stages
-# Kern: Meldungen, Fehlerinjektion, Plugin-Dispatcher, Generationen und
-# Transaktionen.
+# stst - Stacked Stages
+# Core: messages, fault injection, plugin dispatcher, generations and
+# transactions.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Diese Datei wird per "." eingebunden und setzt nichts voraus außer
-# STST_LIBDIR (Verzeichnis dieser Datei). Sie ist POSIX-sh plus "local"
-# und läuft unter busybox ash und dash.
+# This file is sourced with "." and requires nothing but STST_LIBDIR (the
+# directory of this file). It is POSIX sh plus "local" and runs under
+# busybox ash and dash.
 
-# shellcheck disable=SC2034 # wird von sbin/stst verwendet
+# shellcheck disable=SC2034 # used by sbin/stst
 STST_VERSION='0.0.0-dev'
 
-# Name des laufenden Frontends für Meldungen; setzt sbin/stst.
+# Name of the running frontend for messages; set by sbin/stst.
 ststProg=${ststProg:-stst}
 
-# Aktive Plugins je Art; setzt später die Konfiguration.
+# Active plugin per kind; set by stackSetup.
 storePlugin=${storePlugin:-}
 upperPlugin=${upperPlugin:-}
 ptrPlugin=${ptrPlugin:-}
 
-# Beschreibung des aktuellen Stapels; setzt später die Konfiguration.
+# Description of the current stack; set by stackSetup.
 stackName=${stackName:-}
 stackStore=${stackStore:-}
 
@@ -34,15 +34,15 @@ coreDie() {
 	exit 1
 }
 
-# --- Meldungen ----------------------------------------------------------
+# --- Messages -----------------------------------------------------------
 #
-# Der Kern meldet jede Stufe wie ein OpenRC-Script mit ebegin/eend,
-# einfo, ewarn, eerror, eindent und eoutdent. Unter openrc-run sind diese
-# Funktionen vorhanden. Sonst wird die Funktionsbibliothek von OpenRC
-# eingebunden; STST_FUNCTIONS gibt sie explizit vor, "none" erzwingt die
-# schlichte Ersatzausgabe (für Tests).
+# The core reports every step like an OpenRC script, using ebegin/eend,
+# einfo, ewarn, eerror, eindent and eoutdent. Under openrc-run these
+# functions exist. Otherwise the OpenRC function library is sourced;
+# STST_FUNCTIONS names it explicitly, "none" forces the plain fallback
+# output (for tests).
 
-# Die Ersatzfunktionen werden erst beim Aufruf definiert.
+# The fallback functions are defined only when this function runs.
 # shellcheck disable=SC2317,SC2329
 coreMsgFallback() {
 	coreMsgIndent=
@@ -85,22 +85,22 @@ coreMsgInit() {
 	coreMsgFallback
 }
 
-# faultPoint <schritt>
+# faultPoint <step>
 #
-# Fehlerinjektion für Tests. Stimmt STST_FAULT mit <schritt> überein,
-# bricht der Prozess hier hart ab (Exit-Code 99), ohne aufzuräumen. So
-# lässt sich jede Zeile der Absturzanalyse als Testfall abbilden.
+# Fault injection for tests. If STST_FAULT equals <step>, the process
+# aborts right here (exit code 99) without any cleanup. This turns every
+# line of the crash analysis into a test case.
 faultPoint() {
 	if [ -n "${STST_FAULT:-}" ] && [ "$STST_FAULT" = "$1" ]; then
-		coreLog "Fehlerinjektion bei '$1'"
+		coreLog "fault injected at '$1'"
 		exit 99
 	fi
 }
 
-# coreIsName <wert>
+# coreIsName <value>
 #
-# Erfolgreich, wenn <wert> ein gültiger Plugin- bzw. Operationsname ist:
-# nicht leer, nur Buchstaben und Ziffern, beginnt mit einem Buchstaben.
+# Succeeds if <value> is a valid plugin or operation name: not empty,
+# letters and digits only, starting with a letter.
 coreIsName() {
 	case $1 in
 	'' | [!a-zA-Z]* | *[!a-zA-Z0-9]*) return 1 ;;
@@ -110,60 +110,60 @@ coreIsName() {
 
 # --- Plugins ------------------------------------------------------------
 
-# pluginLoad <art> <name>
+# pluginLoad <kind> <name>
 #
-# Bindet lib/stst/<art>/<name>.sh ein, falls dessen Funktionen noch
-# nicht bekannt sind. Als Marker dient die Funktion <art>_<name>_caps,
-# die jedes Plugin bereitstellen muss.
+# Sources lib/stst/<kind>/<name>.sh unless its functions are already
+# known. The marker is the function <kind>_<name>_caps, which every plugin
+# must provide.
 pluginLoad() {
-	coreIsName "$1" || coreDie "ungültige Plugin-Art: '$1'"
-	coreIsName "$2" || coreDie "ungültiger Plugin-Name: '$2'"
+	coreIsName "$1" || coreDie "invalid plugin kind: '$1'"
+	coreIsName "$2" || coreDie "invalid plugin name: '$2'"
 	if command -v "$1_$2_caps" >/dev/null 2>&1; then
 		return 0
 	fi
 	pluginFile=$STST_LIBDIR/$1/$2.sh
-	[ -r "$pluginFile" ] || coreDie "Plugin nicht gefunden: $1/$2"
+	[ -r "$pluginFile" ] || coreDie "plugin not found: $1/$2"
 	# shellcheck disable=SC1090
 	. "$pluginFile"
 	command -v "$1_$2_caps" >/dev/null 2>&1 ||
-		coreDie "Plugin $1/$2 definiert $1_$2_caps nicht"
+		coreDie "plugin $1/$2 does not define $1_$2_caps"
 }
 
-# pluginCall <art> <name> <operation> [<argumente>...]
+# pluginCall <kind> <name> <operation> [<arguments>...]
 #
-# Ruft <art>_<name>_<operation> mit den übrigen Argumenten auf und gibt
-# dessen Exit-Code zurück.
+# Calls <kind>_<name>_<operation> with the remaining arguments and returns
+# its exit code.
 pluginCall() {
 	pluginLoad "$1" "$2"
-	coreIsName "$3" || coreDie "ungültige Operation: '$3'"
+	coreIsName "$3" || coreDie "invalid operation: '$3'"
 	pluginFunc=$1_$2_$3
 	command -v "$pluginFunc" >/dev/null 2>&1 ||
-		coreDie "Plugin $1/$2 kennt die Operation '$3' nicht"
+		coreDie "plugin $1/$2 does not support the operation '$3'"
 	shift 3
 	"$pluginFunc" "$@"
 }
 
 storeCall() {
-	[ -n "$storePlugin" ] || coreDie "kein Store-Plugin gesetzt"
+	[ -n "$storePlugin" ] || coreDie "no store plugin set"
 	pluginCall store "$storePlugin" "$@"
 }
 
 upperCall() {
-	[ -n "$upperPlugin" ] || coreDie "kein Upper-Plugin gesetzt"
+	[ -n "$upperPlugin" ] || coreDie "no upper plugin set"
 	pluginCall upper "$upperPlugin" "$@"
 }
 
 ptrCall() {
-	[ -n "$ptrPlugin" ] || coreDie "kein Zeiger-Plugin gesetzt"
+	[ -n "$ptrPlugin" ] || coreDie "no pointer plugin set"
 	pluginCall ptr "$ptrPlugin" "$@"
 }
 
-# --- Generationsnummern -------------------------------------------------
+# --- Generation ids -----------------------------------------------------
 #
-# Generationen heißen fünfstellig dezimal (00043). Für Arithmetik werden
-# führende Nullen entfernt, weil Shells "010" als Oktalzahl lesen.
+# Generations have five-digit decimal ids (00043). Leading zeros are
+# stripped for arithmetic, because shells read "010" as an octal number.
 
-# coreGenIsId <wert>: fünfstellige Generationskennung?
+# coreGenIsId <value>: is it a five-digit generation id?
 coreGenIsId() {
 	case $1 in
 	[0-9][0-9][0-9][0-9][0-9]) return 0 ;;
@@ -171,20 +171,20 @@ coreGenIsId() {
 	return 1
 }
 
-# coreGenNum <kennung>: Zahlenwert ohne führende Nullen ausgeben.
+# coreGenNum <id>: print the numeric value without leading zeros.
 coreGenNum() {
 	local n
 	n=${1#"${1%%[!0]*}"}
 	printf '%s\n' "${n:-0}"
 }
 
-# coreGenId <zahl>: fünfstellige Kennung ausgeben.
+# coreGenId <number>: print the five-digit id.
 coreGenId() {
 	printf '%05d\n' "$(coreGenNum "$1")"
 }
 
-# coreGenNext: nächste freie Kennung (größte vorhandene + 1), dabei
-# zählen auch unversiegelte Generationen.
+# coreGenNext: next free id (largest existing + 1); unsealed generations
+# count as well.
 coreGenNext() {
 	local max g n
 	max=0
@@ -195,8 +195,8 @@ coreGenNext() {
 	coreGenId $((max + 1))
 }
 
-# corePtrGet <name>: Ziel eines Zeigers ausgeben, nur wenn es eine
-# versiegelte Generation ist. Sonst Exit-Code 1 und keine Ausgabe.
+# corePtrGet <name>: print the target of a pointer, but only if it is a
+# sealed generation. Otherwise exit code 1 and no output.
 corePtrGet() {
 	local g s
 	g=$(ptrCall get "$stackStore" "$1") || return 1
@@ -210,14 +210,14 @@ corePtrGet() {
 	return 1
 }
 
-# --- Transaktionen ------------------------------------------------------
+# --- Transactions -------------------------------------------------------
 
-# coreCommit <sicht>
+# coreCommit <view>
 #
-# Baut aus der gemergten Sicht eine neue Generation, versiegelt sie und
-# setzt die Zeiger (siehe doc/design.rst, Abschnitt "Commit"). Jeder
-# Schritt wird gemeldet; ein Fehler bricht ab, ohne gültige Zustände zu
-# berühren. Die Fehlerinjektionspunkte tragen die Namen der Schritte.
+# Builds a new generation from the merged view, seals it and sets the
+# pointers (see doc/design.rst, section "Commit"). Every step is reported;
+# an error aborts without touching any valid state. The fault injection
+# points carry the names of the steps.
 coreCommit() {
 	local view cur new rc
 	view=$1
@@ -257,7 +257,17 @@ coreCommit() {
 
 # coreValidate [<gen>]
 #
-# Setzt valid auf <gen> (Default: current) und räumt gemäß STST_GC auf.
+# Sets valid to <gen> (default: current) and cleans up according to
+# STST_GC.
+#
+# With validate=build (the default), validation consists of the return
+# codes of genBuild and genSeal (build, sync, superblock check, rename)
+# only; coreCommit calls this function once those have succeeded.
+#
+# Extension point: a validation plugin would be called here, before the
+# valid pointer is set, e.g. "validateCall check <gen>". Open questions
+# (doc/design.rst, section "Validierung"): what to check beyond the
+# superblock, running in the background, manual confirmation only.
 coreValidate() {
 	local gen
 	gen=${1:-}
@@ -279,10 +289,10 @@ coreValidate() {
 
 # coreGc
 #
-# Behält current, valid und die keep-1 nächstälteren Generationen unter
-# current. Entfernt alles andere: ältere Generationen, verwaiste neuere
-# (abgebrochene Commits) und unversiegelte Reste. Ist current nicht
-# auflösbar, werden nur unversiegelte Reste entfernt.
+# Keeps current, valid and the keep-1 next older generations below
+# current. Removes everything else: older generations, orphaned newer ones
+# (aborted commits) and unsealed leftovers. If current cannot be
+# resolved, only unsealed leftovers are removed.
 coreGc() {
 	local keep cur valid g n curNum older rc
 	keep=${STST_KEEP:-1}
@@ -304,7 +314,7 @@ coreGc() {
 	fi
 	valid=$(corePtrGet valid) || valid=
 	curNum=$(coreGenNum "$cur")
-	# Ältere Generationen absteigend durchgehen, die ersten keep-1 bleiben.
+	# Walk older generations in descending order; the first keep-1 stay.
 	older=0
 	for g in $(storeCall genList | sort -r); do
 		[ "$g" = "$cur" ] && continue
@@ -316,7 +326,7 @@ coreGc() {
 		fi
 		storeCall genRemove "$g" || rc=1
 	done
-	# Zeiger auf entfernte Generationen entfernen.
+	# Remove pointers to removed generations.
 	if ptrCall get "$stackStore" previous >/dev/null &&
 		! corePtrGet previous >/dev/null; then
 		ptrCall del "$stackStore" previous || rc=1
@@ -324,15 +334,15 @@ coreGc() {
 	eend $rc
 }
 
-# --- Mount-Tabelle ------------------------------------------------------
+# --- Mount table --------------------------------------------------------
 #
-# Auswertung von /proc/self/mountinfo. Mountpoints mit Leerzeichen
-# (dort als \040 kodiert) werden nicht unterstützt.
+# Evaluation of /proc/self/mountinfo. Mount points containing whitespace
+# (encoded there as \040) are not supported.
 
-# coreMountsAt <pfad>
+# coreMountsAt <path>
 #
-# Gibt für jeden Mount an <pfad> eine Zeile "<typ> <quelle>" aus, in der
-# Reihenfolge der Mount-Tabelle (unterster zuerst).
+# Prints one line "<type> <source>" for every mount at <path>, in the
+# order of the mount table (bottom first).
 coreMountsAt() {
 	local id parent dev root mp opts rest tail src
 	while read -r id parent dev root mp opts rest; do
@@ -346,12 +356,12 @@ coreMountsAt() {
 	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
 }
 
-# coreTopMount <pfad>: oberster Mount an <pfad> als "<typ> <quelle>".
+# coreTopMount <path>: topmost mount at <path> as "<type> <source>".
 coreTopMount() {
 	coreMountsAt "$1" | tail -n 1
 }
 
-# coreIsMountType <pfad> <typ>: Ist der oberste Mount an <pfad> vom Typ?
+# coreIsMountType <path> <type>: is the topmost mount at <path> of <type>?
 coreIsMountType() {
 	local top
 	top=$(coreTopMount "$1")

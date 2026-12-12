@@ -1,52 +1,52 @@
 # shellcheck shell=sh
 #
-# Hilfsfunktionen für die Tests. Wird von test/run.sh vor jedem Test
-# eingebunden.
+# Helper functions for the tests. Sourced by test/run.sh before every
+# test.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
 testFailures=0
 
 testFail() {
-	printf '  FEHLER: %s\n' "$*" >&2
+	printf '  ERROR: %s\n' "$*" >&2
 	testFailures=$((testFailures + 1))
 }
 
-# assertEq <erwartet> <ist> <beschreibung>
+# assertEq <expected> <actual> <description>
 assertEq() {
 	if [ "$1" != "$2" ]; then
-		testFail "$3: erwartet '$1', erhalten '$2'"
+		testFail "$3: expected '$1', got '$2'"
 	fi
 }
 
-# assertStatus <erwartet> <beschreibung> <kommando> [<argumente>...]
+# assertStatus <expected> <description> <command> [<arguments>...]
 #
-# Führt das Kommando in einer Subshell aus und vergleicht den Exit-Code.
-# Ausgaben werden verworfen.
+# Runs the command in a subshell and compares the exit code. Output is
+# discarded.
 assertStatus() {
 	assertExpected=$1
 	assertWhat=$2
 	shift 2
 	("$@") >/dev/null 2>&1
 	assertActual=$?
-	assertEq "$assertExpected" "$assertActual" "$assertWhat (Exit-Code)"
+	assertEq "$assertExpected" "$assertActual" "$assertWhat (exit code)"
 }
 
 # testTmpDir
 #
-# Legt ein temporäres Verzeichnis an und gibt den Pfad aus. run.sh räumt
-# TEST_TMPROOT nach jedem Test ab.
+# Creates a temporary directory and prints its path. run.sh removes
+# TEST_TMPROOT after every test.
 testTmpDir() {
 	mktemp -d "$TEST_TMPROOT/t.XXXXXX"
 }
 
-# testRequire <kommando>...
+# testRequire <command>...
 #
-# Überspringt den Test (Exit-Code 77), wenn ein Kommando fehlt.
+# Skips the test (exit code 77) if a command is missing.
 testRequire() {
 	for testCmd in "$@"; do
 		if ! command -v "$testCmd" >/dev/null 2>&1; then
-			printf '  übersprungen: %s fehlt\n' "$testCmd" >&2
+			printf '  skipped: %s is missing\n' "$testCmd" >&2
 			exit 77
 		fi
 	done
@@ -54,16 +54,16 @@ testRequire() {
 
 # testRequireRoot
 #
-# Überspringt den Test, wenn nicht als root oder ohne Mount-Rechte
-# (z. B. in einem nicht privilegierten Container) ausgeführt.
+# Skips the test if not run as root or without permission to mount
+# (e.g. in an unprivileged container).
 testRequireRoot() {
 	if [ "$(id -u)" -ne 0 ]; then
-		printf '  übersprungen: braucht root\n' >&2
+		printf '  skipped: needs root\n' >&2
 		exit 77
 	fi
 	testRootProbe=$(testTmpDir)
 	if ! mount -t tmpfs none "$testRootProbe" 2>/dev/null; then
-		printf '  übersprungen: keine Mount-Rechte\n' >&2
+		printf '  skipped: no permission to mount\n' >&2
 		exit 77
 	fi
 	umount "$testRootProbe"
@@ -71,7 +71,7 @@ testRequireRoot() {
 
 # testLoadCore
 #
-# Bindet lib/stst/core.sh mit der schlichten Ersatzausgabe ein.
+# Sources the library with the plain fallback output.
 testLoadCore() {
 	STST_LIBDIR=$TEST_TOPDIR/lib/stst
 	STST_FUNCTIONS=none
@@ -84,20 +84,20 @@ testLoadCore() {
 	coreMsgInit
 }
 
-# testWithFault <schritt> <kommando> [<argumente>...]
+# testWithFault <step> <command> [<arguments>...]
 #
-# Führt das Kommando mit STST_FAULT=<schritt> aus. Zusammen mit
-# assertStatus läuft das in einer Subshell; faultPoint beendet dann nur
-# diese mit Exit-Code 99.
+# Runs the command with STST_FAULT=<step>. Together with assertStatus it
+# runs in a subshell; faultPoint then terminates only that subshell, with
+# exit code 99.
 testWithFault() {
 	STST_FAULT=$1
 	shift
 	"$@"
 }
 
-# testGenCat <gen> <datei>
+# testGenCat <gen> <file>
 #
-# Gibt eine Datei aus der SquashFS-Generation <gen> in stackStore aus.
+# Prints a file from the SquashFS generation <gen> in stackStore.
 testGenCat() {
 	testCatDir=$(testTmpDir)
 	rmdir "$testCatDir"

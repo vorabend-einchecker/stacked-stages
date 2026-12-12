@@ -831,7 +831,9 @@ Signaldateien
    Fordert beim nächsten Shutdown einen Commit an, auch bei
    ``commit=manual``. Wird nach erfolgreichem Commit entfernt.
 
-``nocommit`` hat Vorrang vor ``commit-requested``.
+``commit-requested`` hat Vorrang vor beiden ``nocommit``: Verlorene
+Daten wiegen schwerer als eine ungewollte Generation. Ein flüchtiges
+``nocommit`` wird dabei ebenfalls verbraucht.
 
 
 Mountpunkte und Notbetrieb
@@ -1097,6 +1099,10 @@ Repository-Struktur
 Konventionen
 ------------
 
+* Alle Texte für Benutzer und Administratoren (Meldungen, Hilfe,
+  Beispiele) sowie alle Kommentare im Code sind englisch. Die
+  Entwicklungsunterlagen (dieses Dokument) bleiben vorerst deutsch und
+  werden mittelfristig umgestellt.
 * POSIX-sh, lauffähig unter busybox ash und dash. Keine Arrays, kein
   ``source``, kein ``==``, kein ``${var//…}``, keine ``[[ ]]``.
 * Funktionen in camelCase wie in den bestehenden Scripten. Plugin-
@@ -1225,7 +1231,11 @@ Packen als Generation 1 übernehmen. Beispiel ``squash_kernel`` mit
 
 Ohne vorhandenes Image erzeugt ``stst init <stapel>`` die erste
 Generation aus dem Baum am Mountpoint. Anders als ``squash_kernel`` leert
-``init`` den Baum darunter nicht; der gemountete Stapel verdeckt ihn.
+``init`` den Baum darunter per Default nicht; der gemountete Stapel
+verdeckt ihn, und der Administrator kann ihn als „Generation 0“ behalten
+oder verschieben. ``stst init <stapel> --clear`` leert ihn nach
+erfolgreichem Commit; das wird verweigert, solange unterhalb des Baums
+andere Dateisysteme gemountet sind.
 
 
 Offene Punkte und zu verifizierende Annahmen

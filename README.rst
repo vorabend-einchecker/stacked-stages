@@ -61,6 +61,7 @@ Installation and use
    cp examples/conf.d/stst.kernel-src /etc/conf.d/
    ln -s stst /etc/init.d/stst.kernel-src
    stst init kernel-src              # first generation from /usr/src
+                                     # (--clear empties /usr/src afterwards)
    rc-service stst.kernel-src start
    stst status kernel-src
    rc-service stst.kernel-src commit # or: stst commit kernel-src
