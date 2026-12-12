@@ -58,6 +58,10 @@ Nicht-Ziele
   ausgeschlossen.
 * systemd-Integration in der ersten Ausbaustufe. OpenRC ist das
   Referenzsystem; die Architektur schließt systemd aber nicht aus.
+* Alpine im ``diskless``-Modus. Dort ist die Wurzel bereits ein tmpfs,
+  die Härtung leistet Alpine mit eigenen Mitteln (``lbu``, ``apkovl``);
+  ein Root-Stapel ergibt dort keinen Sinn. Referenz für den Root-Stapel
+  ist eine ``sys``-Installation.
 
 
 Herkunft und Vorbilder
@@ -462,7 +466,9 @@ Zeiger-Plugins
 
 ``symlink`` (Default)
    Symlinks im Store, umgesetzt per ``ln -s`` auf temporären Namen und
-   ``mv -T`` (``rename``).
+   ``mv`` (``rename``). Zeigt der alte Zeiger auf ein Verzeichnis, ist
+   ``mv -T`` nötig; busybox 1.31 (Alpine 3.12) kennt es nicht, für
+   Image-Generationen (Dateien) genügt ``mv``.
 
 ``file``
    Textdatei mit der Generationsnummer, geschrieben als temporäre Datei
@@ -869,8 +875,12 @@ frühere.
 * Der Service übersetzt die Werte in den Optionsstring und ruft damit den
   Kern auf, genau wie ``mount.stst``.
 * Alternativ verarbeitet der Service eine ``noauto``-Zeile der ``fstab``
-  gleichen Namens (``name=``). Ob conf.d-Werte eine solche Zeile ergänzen
-  dürfen, ist offen.
+  gleichen Namens (``name=``). Das ist ein typischer Einsatzfall, in dem
+  conf.d die Zeile ergänzen darf oder sogar muss: Schlüssel der
+  ``fstab``-Zeile gelten, conf.d füllt die übrigen. Dieser Fall wird
+  ausdrücklich erkundet. Zeigen sich funktionale oder architektonische
+  Schwierigkeiten, wird auf „ein Stapel, eine Welt“ reduziert und das
+  Zusammenführen später oder gar nicht umgesetzt.
 * Außerhalb von ``openrc-run`` (Tests, Aufruf des Init-Scripts ohne
   ``rc-service``) liest stst die drei Dateien selbst in derselben
   Reihenfolge ein; das bildet OpenRC nach, ohne davon abzuweichen.
@@ -1187,9 +1197,24 @@ Store-Partition als Wurzel
    EROFS-Generation wird als Loop-Datei von der Store-Partition
    gemountet. Nach ``pivot_root`` bleibt die Store-Partition unter
    ``/.stst/store`` eingehängt, genau dort, wo Commit und Checkpoint sie
-   brauchen. Benötigte Module (``loop``, ``squashfs``, ``overlay``) sind
-   eingebaut oder werden per ``insmod`` aus ``/.stst/modules/<kver>/``
-   geladen, wie ``insmodule`` in ``init-overlay``.
+   brauchen.
+
+Alpine im ``data``-Modus
+   Die Wurzel ist ein tmpfs, ein Data-Volume ist gemountet. stst härtet
+   dort Teilbäume als Service-Stapel, deren Store auf dem Data-Volume
+   liegt. Ein Root-Stapel ist nicht vorgesehen.
+
+Kernel-Module
+-------------
+
+``loop``, ``squashfs`` und ``overlay`` (später ``erofs``) müssen beim
+Lauf der Werkzeuge verfügbar sein; dafür ist der Admin verantwortlich.
+``stst-init`` prüft über ``/proc/filesystems`` bzw. ``/dev/loop-control``,
+ob etwas fehlt, und versucht dann ``modprobe`` bzw. ``insmod``, wie
+``insmodule`` in ``init-overlay``. Warum das gelingt, ist Sache des
+Systems: Module fest im Kernel, im Initramfs, im Bootstrap ``/.stst/``
+oder in einem ro-Mount vor ``stst-init``. Ein Abschnitt mit Hilfen dazu
+folgt in der Benutzerdokumentation.
 
 A/B-Partitionen (Alternative für den RPi)
    Zeiger ist ``root=`` in ``cmdline.txt``, Fallback über den
@@ -1419,7 +1444,6 @@ Offene Punkte und zu verifizierende Annahmen
   Wie verhält sich ``overlaytmpfs`` dazu?
 * Reihenfolge ``killprocs`` und ``mount-ro`` im OpenRC-Shutdown-Runlevel
   auf Alpine und Gentoo.
-* ``mv -T`` und ``sync <datei>`` in der eingesetzten busybox-Version.
 * busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
   der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
   weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper
@@ -1427,24 +1451,19 @@ Offene Punkte und zu verifizierende Annahmen
 * Legt das Alpine-Initramfs (``mkinitfs``) einen tmpfs unter ``/run`` an
   und nimmt ihn in die neue Wurzel mit? Übernimmt OpenRC einen beim
   Start bereits gemounteten ``/run`` unverändert (Alpine, Gentoo)?
-* Darf ein Service-Stapel, der eine ``noauto``-Zeile der ``fstab``
-  verarbeitet, zusätzlich Werte aus conf.d übernehmen?
-* Belegter Teilbaum beim Stop mit ``commit=shutdown``: Fundament
-  verweigert und protokolliert.
+* Service-Stapel mit ``noauto``-Zeile plus conf.d: wird erkundet (siehe
+  `conf.d (OpenRC-Welt)`_).
 * Validierung: Plugin, Hintergrundlauf, manuelle Bestätigung, Prüfung
   über ``unsquashfs -s`` hinaus.
 * ``hardlink``-Klone im direkten ``maint``-Modus: zulassen mit Warnung,
   oder dort immer ``copy`` bzw. Overlay mit persistentem Upper erzwingen?
-* Root-Generationen auf dem RPi: Bootstrap-Verzeichnis auf einer
+* (Zurückgestellt) Root-Generationen auf dem RPi: Bootstrap-Verzeichnis auf einer
   Partition oder A/B-Partitionen mit ``tryboot``?
 * Werden Kernel-Parameter mit Punkt (``stst.*``) wirklich nicht als
   Umgebungsvariablen an ``init`` übergeben? Unabhängig davon wird
   ``/proc/cmdline`` gelesen.
 * Honorieren alle relevanten Initramfs-Systeme ``init=`` (genkernel:
   ``real_init=``)? Wo nicht, bleibt nur der Hook-Modus.
-* Modulladen ohne Initramfs bei Image-Roots: Kernel-Version im
-  Bootstrap mitführen oder ``loop``, ``squashfs``, ``overlay`` fest
-  einbauen?
 * ``trusted``-xattrs und Whiteouts beim Kopieren des Uppers: mit busybox
   ``cp -a`` ausreichend, oder ist rsync Pflicht?
 * Sinnvolle Defaults für ``checkpoint`` und ``fold.max`` auf
