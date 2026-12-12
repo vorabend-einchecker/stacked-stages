@@ -57,17 +57,31 @@ Installation and use
 
 ::
 
-   make install                      # /sbin/stst, /usr/lib/stst, /etc/init.d/stst
-   cp examples/conf.d/stst.kernel-src /etc/conf.d/
-   ln -s stst /etc/init.d/stst.kernel-src
-   stst init kernel-src              # first generation from /usr/src
-                                     # (--clear empties /usr/src afterwards)
-   rc-service stst.kernel-src start
-   stst status kernel-src
-   rc-service stst.kernel-src commit # or: stst commit kernel-src
+   make install        # /sbin/stst, mount.stst, umount.stst, /usr/lib/stst,
+                       # /etc/init.d/stst
 
-A stack is configured in ``/etc/conf.d/stst.<name>`` or as an ``stst``
-line in ``/etc/fstab``; ``/etc/conf.d/stst`` holds defaults.
+A stack lives in one of two worlds:
+
+Mount world
+   An ``stst`` line in ``/etc/fstab`` (or ``mount -t stst -o ...``)::
+
+      /var/cache/sqfs/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown 0 0
+
+   ``stst init kernel-src`` creates the first generation from
+   ``/usr/src``; afterwards ``mount /usr/src`` mounts the stack.
+
+OpenRC world
+   A service per stack, configured in ``/etc/conf.d/stst.<name>``
+   (see ``examples/conf.d/stst.kernel-src``)::
+
+      ln -s stst /etc/init.d/stst.kernel-src
+      rc-service stst.kernel-src init      # init_clear empties the tree
+      rc-service stst.kernel-src start
+      rc-service stst.kernel-src describe  # commands with help texts
+
+``stst info|commit|discard|validate|gc <stack>`` work on stacks of both
+worlds. List values in options use ``|`` as separator, e.g.
+``upper.opts=size=2g|mode=0755``.
 
 Running the tests
 =================

@@ -23,7 +23,7 @@ assertStatus 0 "help" runStst help
 assertStatus 0 "no arguments" runStst
 assertStatus 1 "unknown command" runStst doesnotexist
 assertStatus 1 "planned command" runStst checkpoint
-assertStatus 1 "command without stack" runStst status
+assertStatus 1 "command without stack" runStst info
 
 # Program names via symlinks to the same script.
 cliDir=$(testTmpDir)

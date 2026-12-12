@@ -10,8 +10,8 @@
 #
 # Configuration:
 #   STST_SQUASHFS_COMP   compressor for mksquashfs (default: xz)
-#   STST_SQUASHFS_OPTS   further mksquashfs options, separated by spaces
-#                        (conf.d only)
+#   STST_SQUASHFS_OPTS   further mksquashfs arguments as a list, e.g.
+#                        "-b|1M|-no-xattrs" (option squashfs.opts)
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -66,10 +66,11 @@ store_squashfs_genBuild() {
 	}
 	mkdir -p "$stackStore/gen" || return 1
 	rm -f "$part" || return 1
-	# STST_SQUASHFS_OPTS is split into words on purpose.
-	# shellcheck disable=SC2086
+	# The list is split into argument words on purpose.
+	# shellcheck disable=SC2046
 	mksquashfs "$1" "$part" -noappend -no-progress \
-		-comp "${STST_SQUASHFS_COMP:-xz}" ${STST_SQUASHFS_OPTS:-} >/dev/null ||
+		-comp "${STST_SQUASHFS_COMP:-xz}" \
+		$(coreListWords "${STST_SQUASHFS_OPTS:-}") >/dev/null ||
 		return 1
 	faultPoint genBuild
 	chmod a-x "$part"

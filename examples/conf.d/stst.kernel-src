@@ -3,24 +3,27 @@
 # Kernel sources at /usr/src as a SquashFS generation with a volatile
 # upper in RAM; commit at shutdown. Replaces squash_kernel.
 #
-# Activation:
+# This is a stack of the OpenRC world: it is mounted by its service.
+#
 #   ln -s stst /etc/init.d/stst.kernel-src
 #   rc-update add stst.kernel-src boot
+#   rc-service stst.kernel-src init        # first generation from /usr/src
+#   rc-service stst.kernel-src start
+#   rc-service stst.kernel-src describe    # all commands with help texts
 #
-# First generation from the existing tree (add --clear to empty the tree
-# afterwards):
-#   stst init kernel-src
+# init keeps the tree below /usr/src; init_clear empties it afterwards.
 #
-# Alternatively as an fstab line (then omit the corresponding lines here):
-#   /var/cache/sqfs/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,noauto 0 0
+# The same stack in the mount world would be an fstab line instead of
+# this file (lists use "|" as separator):
+#   /var/cache/sqfs/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,squashfs.opts=-force-uid|root|-force-gid|root 0 0
 
 STST_SOURCE=/var/cache/sqfs/kernel-src
 STST_TARGET=/usr/src
 STST_STORE=squashfs
 STST_UPPER=tmpfs
-#STST_UPPER_SIZE=2g
+#STST_UPPER_OPTS='size=2g'
 STST_COMMIT=shutdown
 
-# Further mksquashfs options; squash_kernel additionally used
-# "-no-duplicates -always-use-fragments".
-STST_SQUASHFS_OPTS="-force-uid root -force-gid root"
+# Further mksquashfs arguments as a list; squash_kernel additionally used
+# -no-duplicates and -always-use-fragments.
+STST_SQUASHFS_OPTS='-force-uid|root|-force-gid|root'

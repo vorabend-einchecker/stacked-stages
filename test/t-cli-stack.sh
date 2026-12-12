@@ -1,7 +1,8 @@
 # shellcheck shell=sh
 #
-# sbin/stst with a real stack: list, init [--clear], mount, status,
-# commit, discard, umount, validate, gc. Needs root.
+# Mount world with a real stack: fstab line, mount.stst and umount.stst,
+# command stst (list, init [--clear], info, commit, discard, validate,
+# gc), runtime record. Needs root.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -11,89 +12,114 @@ testRequireRoot
 clBase=$(testTmpDir)
 STST_CONFDIR=$clBase/conf.d
 STST_FSTAB=$clBase/fstab
+STST_RCCONF=$clBase/rc.conf
 STST_FUNCTIONS=none
-export STST_CONFDIR STST_FSTAB STST_FUNCTIONS
-mkdir -p "$STST_CONFDIR" "$clBase/target"
-: >"$STST_FSTAB"
-cat >"$STST_CONFDIR/stst" <<EOT
 STST_RUN=$clBase/run
-EOT
-cat >"$STST_CONFDIR/stst.src" <<EOT
-STST_SOURCE=$clBase/store
-STST_TARGET=$clBase/target
-STST_STORE=squashfs
-STST_SQUASHFS_OPTS="-force-uid root -force-gid root"
-EOT
+export STST_CONFDIR STST_FSTAB STST_RCCONF STST_FUNCTIONS STST_RUN
+mkdir -p "$STST_CONFDIR" "$clBase/target"
+clOpts="name=src,store=squashfs,squashfs.opts=-force-uid|root|-force-gid|root"
+printf '%s %s stst %s,noauto 0 0\n' "$clBase/store" "$clBase/target" "$clOpts" >"$STST_FSTAB"
 
-clRun() {
+# clAs <program name> <arguments>...: run the multicall script under
+# another name, like a symlink would.
+clDir=$(testTmpDir)
+mkdir -p "$clDir/sbin"
+ln -s "$TEST_TOPDIR/lib" "$clDir/lib"
+for clName in stst mount.stst umount.stst; do
+	ln -s "$TEST_TOPDIR/sbin/stst" "$clDir/sbin/$clName"
+done
+clAs() {
+	clProg=$1
+	shift
 	# shellcheck disable=SC2086
-	$STST_SHELL "$TEST_TOPDIR/sbin/stst" "$@"
+	$STST_SHELL -c '. "$0"' "$clDir/sbin/$clProg" "$@"
 }
 
-# clStatus <field> [<stack>]
-clStatus() {
-	clRun status "${2:-src}" 2>/dev/null | sed -n "s/^$1 *//p"
+clRun() {
+	clAs stst "$@"
+}
+
+# clInfo <field> [<stack>]
+clInfo() {
+	clRun info "${2:-src}" 2>/dev/null | sed -n "s/^$1 *//p"
 }
 
 assertEq src "$(clRun list)" "list"
 
 echo A >"$clBase/target/file"
-assertStatus 0 "init" clRun init src
-assertEq 00001 "$(clStatus current)" "current after init"
+assertStatus 0 "init from fstab" clRun init src
+assertEq 00001 "$(clInfo current)" "current after init"
 assertEq A "$(cat "$clBase/target/file")" "init keeps the tree"
 assertStatus 1 "second init" clRun init src
+assertEq fstab "$(clInfo world)" "world before mount"
 
-assertStatus 0 "mount" clRun mount src
-assertEq "generation 00001 with upper tmpfs" "$(clStatus mounted)" "status mounted"
-assertEq no "$(clStatus changes)" "no changes"
+assertStatus 0 "mount.stst" clAs mount.stst "$clBase/store" "$clBase/target" -o "rw,$clOpts,noauto"
+assertEq "generation 00001 with upper tmpfs" "$(clInfo mounted)" "info mounted"
+assertEq fstab "$(clInfo world)" "world from record"
+assertEq no "$(clInfo changes)" "no changes"
+assertEq "generation 00001 with upper tmpfs" "$(clInfo mounted "$clBase/target")" "info by mount point"
+assertStatus 0 "repeated mount.stst" clAs mount.stst "$clBase/store" "$clBase/target" -o "$clOpts"
 assertStatus 1 "init of a mounted stack" clRun init src
 
+# The record wins over a changed configuration.
+sed -i 's/,noauto/,keep=3,noauto/' "$STST_FSTAB"
+case $(clInfo options) in
+*keep=3*) testFail "info uses the changed fstab instead of the record" ;;
+esac
+
 echo B >"$clBase/target/file"
-assertEq yes "$(clStatus changes)" "changes"
+assertEq yes "$(clInfo changes)" "changes"
 assertStatus 0 "commit" clRun commit src
-assertEq 00002 "$(clStatus current)" "current after commit"
+assertEq 00002 "$(clInfo current)" "current after commit"
 assertEq B "$(cat "$clBase/target/file")" "content after commit"
 assertStatus 0 "commit --force" clRun commit src --force
-assertEq 00003 "$(clStatus current)" "commit --force"
+assertEq 00003 "$(clInfo current)" "commit --force"
 assertStatus 1 "unknown option" clRun commit src --doesnotexist
 
 echo C >"$clBase/target/file"
 assertStatus 0 "discard" clRun discard src
 assertEq B "$(cat "$clBase/target/file")" "discard discards"
-assertEq 00003 "$(clStatus current)" "discard does not commit"
+assertEq 00003 "$(clInfo current)" "discard does not commit"
 
 assertStatus 0 "validate" clRun validate src
 assertStatus 0 "gc" clRun gc src
-assertStatus 0 "umount" clRun umount src
-assertEq no "$(clStatus mounted)" "after umount"
-assertStatus 1 "unknown stack" clRun status doesnotexist
+assertStatus 0 "umount.stst" clAs umount.stst "$clBase/target"
+assertEq no "$(clInfo mounted)" "after umount"
+[ -e "$clBase/run/src/stack" ] && testFail "runtime record left after umount"
+assertStatus 32 "umount.stst without stack" clAs umount.stst "$clBase/target"
+assertStatus 1 "unknown stack" clRun info doesnotexist
 
-# --- init --clear ------------------------------------------------------
+# A stack of the OpenRC world is not mounted by the helper.
+printf 'STST_KEEP=2\n' >"$STST_CONFDIR/stst.src"
+assertStatus 32 "mount.stst for a service stack" \
+	clAs mount.stst "$clBase/store" "$clBase/target" -o "$clOpts"
+rm -f "$STST_CONFDIR/stst.src"
+
+# --- explicit definition, init --clear ---------------------------------
 
 mkdir -p "$clBase/target2/sub"
 echo D >"$clBase/target2/file"
 echo E >"$clBase/target2/.hidden"
 echo F >"$clBase/target2/sub/file"
-cat >"$STST_CONFDIR/stst.clr" <<EOT
-STST_SOURCE=$clBase/store2
-STST_TARGET=$clBase/target2
-STST_STORE=squashfs
-EOT
+clOpts2="name=clr,store=squashfs"
 
 # Refused while another file system is mounted below the tree.
 mount -t tmpfs none "$clBase/target2/sub"
-assertStatus 1 "init --clear with a mount below" clRun init clr --clear
-assertEq - "$(clStatus current clr)" "no generation after refusal"
+assertStatus 1 "init --clear with a mount below" \
+	clRun init -o "$clOpts2" "$clBase/store2" "$clBase/target2" --clear
 umount "$clBase/target2/sub"
 
-assertStatus 0 "init --clear" clRun init clr --clear
-assertEq 00001 "$(clStatus current clr)" "current after init --clear"
+assertStatus 0 "init -o --clear" \
+	clRun init -o "$clOpts2" "$clBase/store2" "$clBase/target2" --clear
 assertEq "" "$(ls -A "$clBase/target2")" "tree is empty"
-assertStatus 0 "mount after init --clear" clRun mount clr
+assertStatus 0 "mount.stst without fstab line" \
+	clAs mount.stst "$clBase/store2" "$clBase/target2" -o "$clOpts2"
+assertEq mount "$(clInfo world clr)" "world mount"
 assertEq D "$(cat "$clBase/target2/file")" "content from the generation"
 assertEq E "$(cat "$clBase/target2/.hidden")" "hidden file in the generation"
 assertEq F "$(cat "$clBase/target2/sub/file")" "subdirectory in the generation"
-assertStatus 0 "umount clr" clRun umount clr
+assertEq "clr src" "$(clRun list | tr '\n' ' ' | sed 's/ $//')" "list includes mounted stacks"
+assertStatus 0 "umount clr" clAs umount.stst "$clBase/target2"
 assertStatus 1 "unknown option for init" clRun init clr --doesnotexist
 
 testDone

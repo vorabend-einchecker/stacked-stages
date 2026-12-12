@@ -23,6 +23,8 @@ install:
 	sed 's|^\t\tSTST_LIBDIR=/usr/lib/stst$$|\t\tSTST_LIBDIR=$(LIBDIR)|' sbin/stst \
 		>$(DESTDIR)$(SBINDIR)/stst
 	chmod 0755 $(DESTDIR)$(SBINDIR)/stst
+	ln -sf stst $(DESTDIR)$(SBINDIR)/mount.stst
+	ln -sf stst $(DESTDIR)$(SBINDIR)/umount.stst
 	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
 		openrc/stst.initd >$(DESTDIR)$(INITDIR)/stst
 	chmod 0755 $(DESTDIR)$(INITDIR)/stst

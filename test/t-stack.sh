@@ -13,11 +13,9 @@ testRequireRoot
 testLoadCore
 
 stBase=$(testTmpDir)
-STST_NAME=t
-STST_SOURCE=$stBase/store
-STST_TARGET=$stBase/target
-STST_STORE=squashfs
 STST_RUN=$stBase/run
+configParse "$stBase/store" "$stBase/target" "name=t,store=squashfs" ||
+	testFail "configParse"
 mkdir -p "$STST_SOURCE" "$STST_TARGET"
 
 stackSetup || testFail "stackSetup"
@@ -41,6 +39,11 @@ stQuiet() {
 assertStatus 0 "mount" stQuiet stackMount
 assertEq A "$(cat "$STST_TARGET/file")" "content after mount"
 assertEq "overlay stst:t@00001" "$(coreTopMount "$STST_TARGET")" "overlay source"
+assertEq "world=mount
+source=$stBase/store
+target=$stBase/target
+options=name=t,store=squashfs
+fstab=" "$(cat "$stBase/run/t/stack")" "runtime record"
 assertStatus 0 "repeated mount" stQuiet stackMount
 assertEq 1 "$(stCount squashfs)" "one generation after repeated mount"
 assertEq 1 "$(stCount overlay)" "one overlay after repeated mount"
@@ -80,6 +83,7 @@ wait "$stPid" 2>/dev/null
 STST_COMMIT=manual
 assertStatus 0 "unmount without commit" stQuiet stackUmount
 assertEq 0 "$(coreMountsAt "$STST_TARGET" | wc -l | tr -d ' ')" "nothing mounted any more"
+[ -e "$stBase/run/t/stack" ] && testFail "runtime record left after unmount"
 assertEq 00003 "$(corePtrGet current)" "commit=manual does not commit"
 stQuiet stackMount
 assertEq B "$(cat "$STST_TARGET/file")" "change discarded"
@@ -129,6 +133,7 @@ STST_COMMIT=manual
 
 STST_OVL_OPTS=doesnotexist
 assertStatus 0 "onerror=ro: warning" stQuiet stackMount
+[ -r "$stBase/run/t/stack" ] || testFail "no runtime record in degraded mode"
 assertEq H "$(cat "$STST_TARGET/file")" "generation visible read-only"
 if (echo X >"$STST_TARGET/file") 2>/dev/null; then
 	testFail "degraded stack is writable"
@@ -149,6 +154,18 @@ assertEq squashfs "$(coreTopMount "$STST_TARGET" | cut -d' ' -f1)" "generation o
 assertStatus 0 "unmount without upper" stQuiet stackUmount
 STST_UPPER=tmpfs
 stackSetup
+
+# --- runtime record round trip and stack lookup ------------------------
+
+stQuiet stackMount
+assertEq "$STST_TARGET" "$(stackFindMounted t)" "stackFindMounted"
+assertEq t "$(stackMountedNames | grep -x t)" "stackMountedNames"
+STST_KEEP=9
+stackRecordRead "$stBase/run/t/stack" || testFail "stackRecordRead"
+assertEq "" "$STST_KEEP" "record replaces the definition"
+assertEq "name=t,store=squashfs" "$STST_OPTIONS" "options from record"
+assertEq mount "$STST_WORLD" "world from record"
+stQuiet stackUmount
 
 # --- error cases -------------------------------------------------------
 
