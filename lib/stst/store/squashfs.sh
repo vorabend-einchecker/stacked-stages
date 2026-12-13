@@ -53,10 +53,21 @@ store_squashfs_genParts() {
 	return 0
 }
 
+# store_squashfs_quietOpt: "-quiet" if mksquashfs knows it (4.5 and
+# later): progress bar without the statistics. Older versions print both.
+store_squashfs_quietOpt() {
+	if [ -z "${storeSquashfsQuiet+x}" ]; then
+		storeSquashfsQuiet=
+		mksquashfs -help 2>&1 | grep -q -- '-quiet' && storeSquashfsQuiet=-quiet
+	fi
+	printf '%s\n' "$storeSquashfsQuiet"
+}
+
 # store_squashfs_genBuild <view> <gen>
 #
-# Builds the image under its working name. The mksquashfs statistics
-# (stdout) are discarded, error messages (stderr) stay visible.
+# Builds the image under its working name. With progress (coreProgressWanted)
+# mksquashfs shows its progress bar on stdout; otherwise its output on
+# stdout is discarded. Error messages (stderr) stay visible.
 store_squashfs_genBuild() {
 	local part
 	part=$stackStore/gen/$2.sqfs.part
@@ -66,12 +77,21 @@ store_squashfs_genBuild() {
 	}
 	mkdir -p "$stackStore/gen" || return 1
 	rm -f "$part" || return 1
-	# The list is split into argument words on purpose.
-	# shellcheck disable=SC2046
-	mksquashfs "$1" "$part" -noappend -no-progress \
-		-comp "${STST_SQUASHFS_COMP:-xz}" \
-		$(coreListWords "${STST_SQUASHFS_OPTS:-}") >/dev/null ||
-		return 1
+	# The option lists are split into argument words on purpose.
+	if coreProgressWanted; then
+		# shellcheck disable=SC2046
+		mksquashfs "$1" "$part" -noappend $(store_squashfs_quietOpt) \
+			-comp "${STST_SQUASHFS_COMP:-xz}" \
+			$(coreListWords "${STST_SQUASHFS_OPTS:-}") || return 1
+		# The progress bar ends without a newline.
+		echo
+	else
+		# shellcheck disable=SC2046
+		mksquashfs "$1" "$part" -noappend -no-progress \
+			-comp "${STST_SQUASHFS_COMP:-xz}" \
+			$(coreListWords "${STST_SQUASHFS_OPTS:-}") >/dev/null ||
+			return 1
+	fi
 	faultPoint genBuild
 	chmod a-x "$part"
 }

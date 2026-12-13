@@ -122,6 +122,25 @@ assertStatus 1 "commit without view" coreCommit "$commitView/doesnotexist"
 assertEq "gen=00001  part= cur=00001 prev= valid=00001 tmp=0" \
 	"$(commitState)" "after failed build"
 
+# --- Progress ----------------------------------------------------------
+
+commitFresh
+echo P >"$commitView/file"
+commitOut=$(STST_PROGRESS=on coreCommit "$commitView" 2>&1)
+case $commitOut in
+*'Building generation 00001:'*'100%'*'Building generation 00001 ...'*) ;;
+*) testFail "progress=on: $commitOut" ;;
+esac
+commitOut=$(STST_PROGRESS=off coreCommit "$commitView" 2>&1)
+case $commitOut in
+*'%'*) testFail "progress=off shows progress: $commitOut" ;;
+esac
+# auto: no terminal here, so no progress.
+commitOut=$(coreCommit "$commitView" 2>&1)
+case $commitOut in
+*'%'*) testFail "progress=auto without terminal shows progress: $commitOut" ;;
+esac
+
 # --- Crash matrix ------------------------------------------------------
 #
 # <step>:<expected content of current after the abort>

@@ -222,10 +222,41 @@ Example session::
    leftovers
    # stst commit kernel-src
 
+While a generation is built, mksquashfs shows its progress bar if the
+output goes to a terminal, e.g. the console at shutdown (option
+``progress``: ``auto`` by default, ``on`` or ``off``)::
+
+    *   Building generation 00004:
+   [=========================================-      ] 41321/52130  79%
+    *   Building generation 00004 ...                                    [ ok ]
+
 A commit is refused while the stack is in use (checked with
 ``fuser -m``). By default only one generation is kept (``keep=1``); the
 previous one is removed once the new one is validated.
 
+
+Turning an experiment into configuration
+========================================
+
+``stst export-as`` prints the definition of a stack, e.g. one mounted
+by hand that works, as configuration. It only prints; redirect the
+output where it belongs::
+
+   # stst export-as fstab kernel-src
+   %stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,noauto 0 0
+
+   # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
+   # cat /etc/conf.d/stst.kernel-src
+   # /etc/conf.d/stst.kernel-src
+   # exported by "stst export-as confd kernel-src"
+   STST_TARGET='/usr/src'
+   STST_STORE='squashfs'
+   STST_COMMIT='shutdown'
+
+The fstab line always contains ``noauto``; remove it to mount the stack
+at boot. ``STST_SOURCE`` is left out if it is the default
+``%stst/<name>``. A format for the kernel command line follows with the
+root stage.
 
 Signal files
 ============
@@ -294,6 +325,9 @@ Options
 +--------------------+------------------------------------------------------+
 | ``signal.owner``   | owner of valid signal files, or ``any`` (default     |
 |                    | ``root``)                                            |
++--------------------+------------------------------------------------------+
+| ``progress``       | progress bar while building: ``auto`` (default, on a |
+|                    | terminal), ``on`` or ``off``                         |
 +--------------------+------------------------------------------------------+
 
 List values separate their elements with a vertical bar, because commas

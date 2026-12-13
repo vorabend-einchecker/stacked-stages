@@ -73,6 +73,42 @@ case $cliMsg in
 *) testFail "broken function library not handled: $cliMsg" ;;
 esac
 
+# --- export-as (options in canonical order) ----------------------------
+
+exDir=$(testTmpDir)
+exOpts='name=ks,store=squashfs,upper.opts=size=2g|mode=0700,commit=shutdown,squashfs.opts=-b|1M'
+
+assertEq "%stst/ks /usr/src stst $exOpts,noauto 0 0" \
+	"$(runStst export-as fstab -o "$exOpts" %stst/ks /usr/src 2>&1)" "export-as fstab"
+
+# Fixed point: an exported fstab line, read back, exports the same line.
+runStst export-as fstab -o "$exOpts" %stst/ks /usr/src >"$exDir/fstab"
+exOut=$(export STST_FSTAB="$exDir/fstab" STST_CONFDIR="$exDir/none"
+	runStst export-as fstab ks 2>&1)
+assertEq "$(cat "$exDir/fstab")" "$exOut" "fstab export is a fixed point"
+
+# Fixed point for conf.d; STST_SOURCE is left out for %stst/<name>.
+mkdir -p "$exDir/conf.d"
+runStst export-as confd -o "$exOpts" %stst/ks /usr/src >"$exDir/conf.d/stst.ks"
+case $(cat "$exDir/conf.d/stst.ks") in
+*STST_SOURCE*) testFail "STST_SOURCE exported for the default source" ;;
+esac
+grep -qx "STST_UPPER_OPTS='size=2g|mode=0700'" "$exDir/conf.d/stst.ks" ||
+	testFail "list value not quoted: $(cat "$exDir/conf.d/stst.ks")"
+exOut=$(export STST_FSTAB=/dev/null STST_CONFDIR="$exDir/conf.d" STST_RCCONF=/dev/null
+	runStst export-as confd ks 2>&1)
+assertEq "$(cat "$exDir/conf.d/stst.ks")" "$exOut" "confd export is a fixed point"
+
+# Another source is exported.
+case $(runStst export-as confd -o "$exOpts" /srv/ks /usr/src 2>&1) in
+*"STST_SOURCE='/srv/ks'"*) ;;
+*) testFail "absolute source not exported to conf.d" ;;
+esac
+
+assertStatus 1 "export-as without format" runStst export-as
+assertStatus 1 "export-as with unknown format" runStst export-as xml ks
+assertStatus 1 "export-as kernel-cmdline (root stage)" runStst export-as kernel-cmdline ks
+
 # Program names via symlinks to the same script.
 cliDir=$(testTmpDir)
 mkdir -p "$cliDir/sbin"
