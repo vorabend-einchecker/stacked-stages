@@ -1,8 +1,9 @@
 #!/bin/sh
 #
 # stst - Stacked Stages
-# Multicall frontend of the mount world: stst, mount.stst, umount.stst,
-# stst-init. The behaviour depends on the name the script is called by
+# Multicall frontend for stacks managed by mount: stst, mount.stst,
+# umount.stst, stst-init. The command stst also operates stacks managed by
+# OpenRC. The behaviour depends on the name the script is called by
 # (argv[0]).
 #
 # SPDX-License-Identifier: GPL-2.0-only
@@ -47,12 +48,14 @@ Usage: stst <command> <stack> [<options>]
 
 <stack> is the name or the mount point of a stack. A mounted stack is
 operated with the definition it was mounted with (runtime record);
-otherwise the definition comes from fstab or, for service stacks, from
-/etc/conf.d. With -o, the definition is given explicitly like for mount.
+otherwise the definition comes from fstab or, for stacks managed by
+OpenRC, from /etc/conf.d. With -o, the definition is given explicitly
+like for mount. The source is an absolute path or %stst/<dir>, i.e.
+<dir> below /var/lib/stst (STST_STOREDIR).
 
 Commands:
   list                 list known and mounted stacks
-  info <stack>         world, definition, mount state, pointers,
+  info <stack>         manager, definition, mount state, pointers,
                        generations, changes
   init <stack> [--clear]
                        create the first generation from the existing tree;
@@ -86,11 +89,15 @@ cliResolve() {
 			name=${name%@*}
 			;;
 		*)
-			configFromFstab "$1" || {
+			# A partly unmounted stack is still known by its record.
+			if name=$(stackRecordFindTarget "$1"); then
+				:
+			elif configFromFstab "$1"; then
+				name=$STST_NAME
+			else
 				eerror "No stack mounted or defined in fstab at $1"
 				return 1
-			}
-			name=$STST_NAME
+			fi
 			;;
 		esac
 		;;
@@ -163,7 +170,8 @@ cliMain() {
 	-o)
 		[ $# -ge 4 ] || coreDie "-o needs <options> <source> <target>"
 		configParse "$3" "$4" "$2" || return 1
-		STST_WORLD=mount
+		STST_MANAGED_BY=mount
+		STST_DEFINED_BY='mount options'
 		shift 4
 		;;
 	*)
@@ -232,13 +240,14 @@ mountMain() {
 	done
 	coreMsgInit
 	configParse "$src" "$tgt" "$opts" || return 32
-	STST_WORLD=mount
+	STST_MANAGED_BY=mount
+	STST_DEFINED_BY='mount options'
 	if [ -r "${STST_CONFDIR:-/etc/conf.d}/stst.$STST_NAME" ]; then
-		eerror "Stack $STST_NAME belongs to the OpenRC world; use the service stst.$STST_NAME"
+		eerror "Stack $STST_NAME is managed by OpenRC; use the service stst.$STST_NAME"
 		return 32
 	fi
 	if configFstabFind "$STST_NAME" >/dev/null 2>&1; then
-		STST_WORLD=fstab
+		STST_DEFINED_BY=fstab
 		STST_FSTAB_OPTS=$opts
 	fi
 	stackSetup || return 32
@@ -259,8 +268,11 @@ umountMain() {
 		name=${name%@*}
 		;;
 	*)
-		eerror "No stst stack is mounted at $1"
-		return 32
+		# A partly unmounted stack is still known by its record.
+		name=$(stackRecordFindTarget "$1") || {
+			eerror "No stst stack is mounted at $1"
+			return 32
+		}
 		;;
 	esac
 	cliResolve "$name" && stackSetup || return 32

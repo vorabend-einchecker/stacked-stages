@@ -39,8 +39,10 @@ stQuiet() {
 assertStatus 0 "mount" stQuiet stackMount
 assertEq A "$(cat "$STST_TARGET/file")" "content after mount"
 assertEq "overlay stst:t@00001" "$(coreTopMount "$STST_TARGET")" "overlay source"
-assertEq "world=mount
+assertEq "managed-by=mount
+defined-by=mount options
 source=$stBase/store
+store=$stBase/store
 target=$stBase/target
 options=name=t,store=squashfs
 fstab=" "$(cat "$stBase/run/t/stack")" "runtime record"
@@ -95,46 +97,140 @@ assertEq 00004 "$(corePtrGet current)" "commit=shutdown"
 stQuiet stackMount
 assertEq D "$(cat "$STST_TARGET/file")" "content after shutdown commit"
 
+# --- signal files in the root of the stack -----------------------------
+
+# stGenAfter <expected increment> <description>: compare current with
+# stGenBase and remember the new value.
+stGenBase=$(corePtrGet current)
+stGenAfter() {
+	stGenNow=$(corePtrGet current)
+	assertEq "$(($(coreGenNum "$stGenBase") + $1))" "$(coreGenNum "$stGenNow")" "$2"
+	stGenBase=$stGenNow
+}
+
+# .stst-nocommit-once suppresses commit=shutdown once.
 echo E >"$STST_TARGET/file"
-mkdir -p "$STST_RUN/t"
-: >"$STST_RUN/t/nocommit"
+: >"$STST_TARGET/.stst-nocommit-once"
 stQuiet stackUmount
-assertEq 00004 "$(corePtrGet current)" "nocommit below /run"
-[ -e "$STST_RUN/t/nocommit" ] && testFail "volatile nocommit is not consumed"
-
-STST_COMMIT=manual
+stGenAfter 0 "nocommit-once"
 stQuiet stackMount
+[ -e "$STST_TARGET/.stst-nocommit-once" ] && testFail "nocommit-once survives"
+
+# .stst-commit-once commits with commit=manual and is not committed.
+STST_COMMIT=manual
 echo F >"$STST_TARGET/file"
-: >"$STST_SOURCE/commit-requested"
+: >"$STST_TARGET/.stst-commit-once"
 stQuiet stackUmount
-assertEq 00005 "$(corePtrGet current)" "commit-requested"
-[ -e "$STST_SOURCE/commit-requested" ] && testFail "commit-requested is left behind"
-
-STST_COMMIT=shutdown
+stGenAfter 1 "commit-once"
 stQuiet stackMount
+assertEq F "$(cat "$STST_TARGET/file")" "content after commit-once"
+[ -e "$STST_TARGET/.stst-commit-once" ] && testFail "commit-once is part of the generation"
+
+# Without other changes, a commit signal does not create a generation.
+: >"$STST_TARGET/.stst-commit-once"
+stQuiet stackUmount
+stGenAfter 0 "commit-once without changes"
+stQuiet stackMount
+
+# A manual commit never takes a -once file into the generation.
+: >"$STST_TARGET/.stst-commit-once"
+echo F2 >"$STST_TARGET/file"
+stQuiet stackCommit
+stGenAfter 1 "manual commit with commit-once present"
+[ -e "$STST_TARGET/.stst-commit-once" ] && testFail "manual commit keeps commit-once"
+
+# .stst-commit-always is part of the generation and commits every time.
+: >"$STST_TARGET/.stst-commit-always"
 echo G >"$STST_TARGET/file"
-: >"$STST_SOURCE/nocommit"
 stQuiet stackUmount
-assertEq 00005 "$(corePtrGet current)" "persistent nocommit"
-
-# commit-requested takes precedence over both kinds of nocommit.
+stGenAfter 1 "commit-always, first"
 stQuiet stackMount
-echo H >"$STST_TARGET/file"
-mkdir -p "$STST_RUN/t"
-: >"$STST_RUN/t/nocommit"
-: >"$STST_SOURCE/commit-requested"
+[ -e "$STST_TARGET/.stst-commit-always" ] || testFail "commit-always is not part of the generation"
+echo G2 >"$STST_TARGET/file"
 stQuiet stackUmount
-assertEq 00006 "$(corePtrGet current)" "commit-requested over nocommit"
-[ -e "$STST_SOURCE/commit-requested" ] && testFail "commit-requested is left behind"
-rm -f "$STST_SOURCE/nocommit"
+stGenAfter 1 "commit-always, second"
+stQuiet stackMount
+
+# A commit request wins over a no-commit request.
+: >"$STST_TARGET/.stst-nocommit-always"
+echo H >"$STST_TARGET/file"
+stQuiet stackUmount
+stGenAfter 1 "commit wins over nocommit"
+stQuiet stackMount
+
+# .stst-nocommit-always, committed by hand, suppresses commit=shutdown.
+rm -f "$STST_TARGET/.stst-commit-always"
+stQuiet stackCommit
+stGenAfter 1 "manual commit of nocommit-always"
+STST_COMMIT=shutdown
+echo I >"$STST_TARGET/file"
+stQuiet stackUmount
+stGenAfter 0 "nocommit-always"
+stQuiet stackMount
+rm -f "$STST_TARGET/.stst-nocommit-always"
 STST_COMMIT=manual
+stQuiet stackCommit
+stGenAfter 1 "nocommit-always removed"
+
+# Only signal files of signal.owner count (default root).
+echo J >"$STST_TARGET/file"
+: >"$STST_TARGET/.stst-commit-once"
+chown 65534 "$STST_TARGET/.stst-commit-once"
+stOut=$(stackUmount 2>&1)
+stGenAfter 0 "signal of another owner is ignored"
+case $stOut in
+*'not owned by root'*) ;;
+*) testFail "foreign signal file not reported: $stOut" ;;
+esac
+stQuiet stackMount
+echo J >"$STST_TARGET/file"
+: >"$STST_TARGET/.stst-commit-once"
+chown 65534 "$STST_TARGET/.stst-commit-once"
+STST_SIGNAL_OWNER=any
+stQuiet stackUmount
+stGenAfter 1 "signal.owner=any"
+unset STST_SIGNAL_OWNER
+
+# --- messages and idempotent unmount -----------------------------------
+
+stQuiet stackMount
+stOut=$(stackUmount 2>&1)
+case $stOut in
+*'Unmounting overlay at'*'Discarding upper'*'Unmounting generation'*) ;;
+*) testFail "unmount messages: $stOut" ;;
+esac
+
+# A plain umount removes only the overlay; stackUmount finishes the job.
+stQuiet stackMount
+umount "$STST_TARGET"
+assertStatus 0 "finish a partly unmounted stack" stQuiet stackUmount
+assertEq 0 "$(coreMountsAt "$STST_TARGET" | wc -l | tr -d ' ')" "nothing left mounted"
+
+# With changes in the upper and no overlay, unmounting is refused ...
+stQuiet stackMount
+echo K >"$STST_TARGET/file"
+umount "$STST_TARGET"
+assertStatus 1 "refuse to discard changes without overlay" stQuiet stackUmount
+assertEq squashfs "$(coreTopMount "$STST_TARGET" | cut -d' ' -f1)" "generation stays mounted"
+# ... mounting again restores the overlay on the existing upper ...
+stQuiet stackMount
+assertEq K "$(cat "$STST_TARGET/file")" "changes back after mounting again"
+umount "$STST_TARGET"
+# ... and an explicit discard is allowed.
+assertStatus 0 "explicit discard without overlay" stQuiet stackUmount nocommit
+assertEq 0 "$(coreMountsAt "$STST_TARGET" | wc -l | tr -d ' ')" "nothing left after discard"
+stGenAfter 0 "no generation from the refused unmount"
+
+stQuiet stackMount
+stExpect=$(cat "$STST_TARGET/file")
+stQuiet stackUmount
 
 # --- degraded mode: the overlay fails ----------------------------------
 
 STST_OVL_OPTS=doesnotexist
 assertStatus 0 "onerror=ro: warning" stQuiet stackMount
 [ -r "$stBase/run/t/stack" ] || testFail "no runtime record in degraded mode"
-assertEq H "$(cat "$STST_TARGET/file")" "generation visible read-only"
+assertEq "$stExpect" "$(cat "$STST_TARGET/file")" "generation visible read-only"
 if (echo X >"$STST_TARGET/file") 2>/dev/null; then
 	testFail "degraded stack is writable"
 fi
@@ -142,7 +238,7 @@ STST_ONERROR=fail
 assertStatus 1 "onerror=fail: error" stQuiet stackMount
 unset STST_OVL_OPTS STST_ONERROR
 assertStatus 0 "repeated mount after the fix" stQuiet stackMount
-assertEq "overlay stst:t@00006" "$(coreTopMount "$STST_TARGET")" "overlay after repeated mount"
+assertEq "overlay stst:t@$(corePtrGet current)" "$(coreTopMount "$STST_TARGET")" "overlay after repeated mount"
 stQuiet stackUmount
 
 # --- upper none --------------------------------------------------------
@@ -164,7 +260,7 @@ STST_KEEP=9
 stackRecordRead "$stBase/run/t/stack" || testFail "stackRecordRead"
 assertEq "" "$STST_KEEP" "record replaces the definition"
 assertEq "name=t,store=squashfs" "$STST_OPTIONS" "options from record"
-assertEq mount "$STST_WORLD" "world from record"
+assertEq mount "$STST_MANAGED_BY" "managed-by from record"
 stQuiet stackUmount
 
 # --- error cases -------------------------------------------------------

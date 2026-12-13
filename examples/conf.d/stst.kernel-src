@@ -3,7 +3,7 @@
 # Kernel sources at /usr/src as a SquashFS generation with a volatile
 # upper in RAM; commit at shutdown. Replaces squash_kernel.
 #
-# This is a stack of the OpenRC world: it is mounted by its service.
+# This stack is managed by OpenRC: it is mounted by its service.
 #
 #   ln -s stst /etc/init.d/stst.kernel-src
 #   rc-update add stst.kernel-src boot
@@ -13,11 +13,15 @@
 #
 # init keeps the tree below /usr/src; init_clear empties it afterwards.
 #
-# The same stack in the mount world would be an fstab line instead of
-# this file (lists use "|" as separator):
-#   /var/cache/sqfs/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,squashfs.opts=-force-uid|root|-force-gid|root 0 0
+# Managed by mount, the same stack would be an fstab line instead of this
+# file (lists use "|" as separator):
+#   %stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,squashfs.opts=-force-uid|root|-force-gid|root 0 0
+#
+# Commit control at the next shutdown: touch /usr/src/.stst-commit-once
+# (or .stst-nocommit-once); see doc/usage.rst, "Signal files".
 
-STST_SOURCE=/var/cache/sqfs/kernel-src
+# The store defaults to %stst/kernel-src, i.e. /var/lib/stst/kernel-src.
+#STST_SOURCE=/var/cache/sqfs/kernel-src
 STST_TARGET=/usr/src
 STST_STORE=squashfs
 STST_UPPER=tmpfs

@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 #
-# Mount world with a real stack: fstab line, mount.stst and umount.stst,
+# Stacks managed by mount, with a real stack: fstab line, mount.stst and umount.stst,
 # command stst (list, init [--clear], info, commit, discard, validate,
 # gc), runtime record. Needs root.
 #
@@ -51,11 +51,12 @@ assertStatus 0 "init from fstab" clRun init src
 assertEq 00001 "$(clInfo current)" "current after init"
 assertEq A "$(cat "$clBase/target/file")" "init keeps the tree"
 assertStatus 1 "second init" clRun init src
-assertEq fstab "$(clInfo world)" "world before mount"
+assertEq mount "$(clInfo managed-by)" "managed by mount before mount"
+assertEq fstab "$(clInfo defined-by)" "defined by fstab"
 
 assertStatus 0 "mount.stst" clAs mount.stst "$clBase/store" "$clBase/target" -o "rw,$clOpts,noauto"
 assertEq "generation 00001 with upper tmpfs" "$(clInfo mounted)" "info mounted"
-assertEq fstab "$(clInfo world)" "world from record"
+assertEq fstab "$(clInfo defined-by)" "defined-by from record"
 assertEq no "$(clInfo changes)" "no changes"
 assertEq "generation 00001 with upper tmpfs" "$(clInfo mounted "$clBase/target")" "info by mount point"
 assertStatus 0 "repeated mount.stst" clAs mount.stst "$clBase/store" "$clBase/target" -o "$clOpts"
@@ -89,7 +90,14 @@ assertEq no "$(clInfo mounted)" "after umount"
 assertStatus 32 "umount.stst without stack" clAs umount.stst "$clBase/target"
 assertStatus 1 "unknown stack" clRun info doesnotexist
 
-# A stack of the OpenRC world is not mounted by the helper.
+# A plain umount removes only the overlay; umount.stst finds the stack by
+# its record and finishes the job.
+assertStatus 0 "mount.stst again" clAs mount.stst "$clBase/store" "$clBase/target" -o "$clOpts"
+umount "$clBase/target"
+assertStatus 0 "umount.stst after a plain umount" clAs umount.stst "$clBase/target"
+assertEq "" "$(grep " $clBase/target " /proc/self/mounts)" "nothing left mounted"
+
+# A stack managed by OpenRC is not mounted by the helper.
 printf 'STST_KEEP=2\n' >"$STST_CONFDIR/stst.src"
 assertStatus 32 "mount.stst for a service stack" \
 	clAs mount.stst "$clBase/store" "$clBase/target" -o "$clOpts"
@@ -114,12 +122,30 @@ assertStatus 0 "init -o --clear" \
 assertEq "" "$(ls -A "$clBase/target2")" "tree is empty"
 assertStatus 0 "mount.stst without fstab line" \
 	clAs mount.stst "$clBase/store2" "$clBase/target2" -o "$clOpts2"
-assertEq mount "$(clInfo world clr)" "world mount"
+assertEq "mount options" "$(clInfo defined-by clr)" "defined by mount options"
 assertEq D "$(cat "$clBase/target2/file")" "content from the generation"
 assertEq E "$(cat "$clBase/target2/.hidden")" "hidden file in the generation"
 assertEq F "$(cat "$clBase/target2/sub/file")" "subdirectory in the generation"
 assertEq "clr src" "$(clRun list | tr '\n' ' ' | sed 's/ $//')" "list includes mounted stacks"
 assertStatus 0 "umount clr" clAs umount.stst "$clBase/target2"
 assertStatus 1 "unknown option for init" clRun init clr --doesnotexist
+
+# --- %stst/ source ------------------------------------------------------
+
+STST_STOREDIR=$clBase/storedir
+export STST_STOREDIR
+mkdir -p "$clBase/target3"
+echo G >"$clBase/target3/file"
+clOpts3="name=pct,store=squashfs"
+assertStatus 0 "init with %stst/ source" \
+	clRun init -o "$clOpts3" '%stst/pct' "$clBase/target3"
+[ -L "$clBase/storedir/pct/current" ] || testFail "store not below STST_STOREDIR"
+assertStatus 0 "mount.stst with %stst/ source" \
+	clAs mount.stst '%stst/pct' "$clBase/target3" -o "$clOpts3"
+assertEq "%stst/pct ($clBase/storedir/pct)" "$(clInfo source pct)" "info shows both forms"
+# The record keeps the resolved path even if STST_STOREDIR changes.
+STST_STOREDIR=$clBase/elsewhere
+assertEq "%stst/pct ($clBase/storedir/pct)" "$(clInfo source pct)" "record wins over STST_STOREDIR"
+assertStatus 0 "umount.stst pct" clAs umount.stst "$clBase/target3"
 
 testDone

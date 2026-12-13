@@ -1,0 +1,346 @@
+=================
+stst – User guide
+=================
+
+.. contents:: Contents
+   :depth: 2
+
+This guide shows how to set up and operate stacks with stst. The design
+behind it is described (in German) in ``doc/design.rst``.
+
+
+Concepts in brief
+=================
+
+Stack
+   A directory tree, e.g. ``/usr/src``, that stst assembles from stages:
+   a read-only **generation** at the bottom and a writable **upper**
+   stage on top, joined by OverlayFS.
+
+Generation
+   An immutable image of the tree (a SquashFS file). A **commit** builds
+   a new generation from the current view of the stack and switches to
+   it atomically. Power loss during a commit leaves the previous
+   generation in place.
+
+Store
+   The directory holding the generations and the pointers ``current``,
+   ``valid`` and ``previous``. Default location:
+   ``/var/lib/stst/<name>``.
+
+Upper
+   Where changes go while the stack is mounted. With ``upper=tmpfs``
+   (the default) they live in RAM and are lost unless committed.
+
+Manager
+   Who mounts and unmounts a stack. A stack is **managed by mount** (an
+   ``stst`` line in ``/etc/fstab`` or ``mount -t stst``) or **managed by
+   OpenRC** (a service ``stst.<name>`` configured in ``/etc/conf.d``).
+   ``stst info`` shows it as ``managed-by``, and where the definition
+   comes from as ``defined-by``.
+
+
+Installation
+============
+
+::
+
+   make install
+
+This installs ``/sbin/stst`` with the helpers ``mount.stst`` and
+``umount.stst``, the library in ``/usr/lib/stst`` and the init script
+``/etc/init.d/stst``. stst needs the kernel modules ``loop``,
+``squashfs`` and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
+(package ``squashfs-tools``) and ``fuser``.
+
+
+Sources and the store location
+==============================
+
+The source of a stack is the store directory:
+
+* ``%stst/<dir>`` stands for ``<dir>`` below the store directory,
+  ``/var/lib/stst`` by default. ``%stst/kernel-src`` is
+  ``/var/lib/stst/kernel-src``.
+* An absolute path uses that directory directly.
+* For stacks managed by OpenRC, a missing ``STST_SOURCE`` means
+  ``%stst/<name>``.
+
+The store directory is set globally with ``STST_STOREDIR`` (environment,
+``/etc/rc.conf`` or ``/etc/conf.d/stst``). The store must not lie inside
+the stack itself.
+
+.. note::
+
+   util-linux ``mount`` turns a relative source into an absolute path if
+   a path of that name exists in the current directory. The ``%`` prefix
+   avoids this in practice. With util-linux, ``mount -c``
+   (``--no-canonicalize``) switches the behaviour off completely.
+
+
+Stacks managed by mount
+=======================
+
+Ad hoc, without fstab
+---------------------
+
+Create the first generation from the existing tree, then mount the
+stack. ``--clear`` empties the tree below the mount point after the
+generation has been built; without it, the old tree stays below the
+mounted stack::
+
+   # stst init -o name=kernel-src,store=squashfs %stst/kernel-src /usr/src --clear
+    * Creating first generation of kernel-src from /usr/src
+    *   Building generation 00001 ...                                    [ ok ]
+    *   Sealing generation 00001 ...                                     [ ok ]
+    *   Setting pointers (current: none -> 00001) ...                    [ ok ]
+    *   Validating generation 00001 ...                                  [ ok ]
+    *   Cleaning up store ...                                            [ ok ]
+    *   Clearing /usr/src ...                                            [ ok ]
+
+   # mount -t stst -o name=kernel-src,store=squashfs %stst/kernel-src /usr/src
+    * Mounting kernel-src staged stack at /usr/src
+    *   Store /var/lib/stst/kernel-src ...                               [ ok ]
+    *   Generation 00001 (read-only) at /usr/src ...                     [ ok ]
+    *   Upper tmpfs at /run/stst/kernel-src/rw ...                       [ ok ]
+    *   Overlay stst:kernel-src@00001 at /usr/src ...                    [ ok ]
+    *   Runtime record /run/stst/kernel-src/stack ...                    [ ok ]
+
+Mounting is repeatable: steps that are already done are reported as
+``ok``.
+
+With fstab
+----------
+
+::
+
+   %stst/kernel-src  /usr/src  stst  name=kernel-src,store=squashfs,commit=shutdown  0 0
+
+Then ``stst init kernel-src`` and ``mount /usr/src``. Add ``noauto`` if
+the stack should not be mounted at boot.
+
+Unmounting
+----------
+
+Always unmount with ``umount.stst``::
+
+   # umount.stst /usr/src
+    * Unmounting kernel-src staged stack at /usr/src
+    *   Checking /usr/src for users ...                                  [ ok ]
+    *   Building generation 00003 ...                                    [ ok ]
+    *   Sealing generation 00003 ...                                     [ ok ]
+    *   Setting pointers (current: 00002 -> 00003) ...                   [ ok ]
+    *   Validating generation 00003 ...                                  [ ok ]
+    *   Cleaning up store ...                                            [ ok ]
+    *   Unmounting overlay at /usr/src ...                               [ ok ]
+    *   Discarding upper tmpfs at /run/stst/kernel-src/rw ...            [ ok ]
+    *   Unmounting generation 00003 at /usr/src ...                      [ ok ]
+
+Whether a commit happens depends on ``commit=`` (``shutdown`` commits,
+``manual`` does not) and on the signal files (see below).
+
+.. warning::
+
+   A plain ``umount /usr/src`` removes only the overlay. The generation,
+   the upper tmpfs and the runtime record stay, and no commit happens.
+   busybox ``umount`` never calls ``umount.stst``. If it happened anyway,
+   ``umount.stst /usr/src`` finishes the job. If the upper still holds
+   changes, it refuses, because they cannot be committed without the
+   overlay: mount the stack again (the overlay comes back on top of the
+   existing upper) and unmount it with ``umount.stst``, or discard the
+   changes explicitly with ``stst discard kernel-src``.
+
+
+Stacks managed by OpenRC
+========================
+
+A service per stack, configured in ``/etc/conf.d/stst.<name>``::
+
+   # /etc/conf.d/stst.kernel-src
+   STST_TARGET=/usr/src
+   STST_STORE=squashfs
+   STST_COMMIT=shutdown
+   STST_SQUASHFS_OPTS='-force-uid|root|-force-gid|root'
+
+``STST_SOURCE`` defaults to ``%stst/kernel-src``. General defaults for
+all services go to ``/etc/conf.d/stst`` or ``/etc/rc.conf``; a variable
+``STST_<KEY>_<name>`` there applies to one stack only, e.g.
+``STST_UPPER_OPTS_kernel_src``.
+
+::
+
+   ln -s stst /etc/init.d/stst.kernel-src
+   rc-service stst.kernel-src describe     # commands with help texts
+   rc-service stst.kernel-src init         # first generation, tree kept
+   rc-service stst.kernel-src start
+   rc-update add stst.kernel-src boot
+
+Service commands: ``start``, ``stop``, ``init``, ``init_clear``,
+``commit``, ``commit_force``, ``discard``, ``info``, ``validate``,
+``gc``. ``status`` is the built-in command of OpenRC.
+
+A ``noauto`` line in fstab with the same ``name=`` can define the stack
+as well; conf.d fills the options missing there (this combination is
+still being explored). Without ``noauto``, the stack is managed by mount
+and the service refuses to start.
+
+
+Operating a mounted stack
+=========================
+
+The command ``stst`` works for both managers. A stack is given by name
+or mount point; a mounted stack is operated with the definition it was
+mounted with.
+
+::
+
+   stst list                    # known and mounted stacks
+   stst info kernel-src         # manager, definition, state, generations
+   stst commit kernel-src       # commit now, then mount again
+   stst commit kernel-src --force   # also without changes
+   stst discard kernel-src      # drop all changes, mount again
+   stst validate kernel-src     # set valid to current
+   stst gc kernel-src           # remove old generations and leftovers
+
+Example session::
+
+   # echo test >/usr/src/new
+   # stst info kernel-src
+   stack        kernel-src
+   managed-by   mount
+   defined-by   mount options
+   source       %stst/kernel-src (/var/lib/stst/kernel-src)
+   store        squashfs
+   target       /usr/src
+   options      name=kernel-src,store=squashfs
+   mounted      generation 00001 with upper tmpfs
+   changes      yes
+   current      00001
+   valid        00001
+   previous     -
+   generations  00001
+   leftovers
+   # stst commit kernel-src
+
+A commit is refused while the stack is in use (checked with
+``fuser -m``). By default only one generation is kept (``keep=1``); the
+previous one is removed once the new one is validated.
+
+
+Signal files
+============
+
+Signal files in the root of the stack control the commit at the next
+unmount (shutdown or ``umount.stst``):
+
+``.stst-commit-once``
+   Commit at the next unmount, also with ``commit=manual``. Removed
+   before the build, never part of a generation.
+``.stst-commit-always``
+   Commit at every unmount. It is committed itself and stays in effect
+   as long as it is in the generation; delete it and commit to end it.
+``.stst-nocommit-once``
+   No commit at the next unmount, also with ``commit=shutdown``.
+``.stst-nocommit-always``
+   No commit at unmount, as long as it is in the generation.
+
+A commit request wins over a no-commit request. Without other changes,
+no new generation is built. Only files owned by root count; set
+``signal.owner=<user>`` or ``signal.owner=any`` to change that.
+
+::
+
+   touch /usr/src/.stst-commit-once
+   umount.stst /usr/src
+
+
+Options
+=======
+
++--------------------+------------------------------------------------------+
+| Option             | Meaning                                              |
++====================+======================================================+
+| ``name``           | name of the stack; default derived from the mount    |
+|                    | point (``/usr/src`` becomes ``usr-src``)             |
++--------------------+------------------------------------------------------+
+| ``store``          | store plugin, currently ``squashfs``                 |
++--------------------+------------------------------------------------------+
+| ``upper``          | ``tmpfs`` (default) or ``none`` (read-only stack)    |
++--------------------+------------------------------------------------------+
+| ``upper.opts``     | list of tmpfs mount options, e.g. ``size=2g``        |
++--------------------+------------------------------------------------------+
+| ``commit``         | ``manual`` (default) or ``shutdown``                 |
++--------------------+------------------------------------------------------+
+| ``keep``           | generations to keep (default 1)                      |
++--------------------+------------------------------------------------------+
+| ``gc``             | ``auto`` (default) or ``manual``                     |
++--------------------+------------------------------------------------------+
+| ``validate``       | ``build`` (default), ``mount`` or ``manual``         |
++--------------------+------------------------------------------------------+
+| ``onerror``        | ``ro`` (default: read-only stack with a warning) or  |
+|                    | ``fail``                                             |
++--------------------+------------------------------------------------------+
+| ``lower``          | where the generation is mounted (default: the mount  |
+|                    | point itself)                                        |
++--------------------+------------------------------------------------------+
+| ``upper.path``     | where the upper lives (default                       |
+|                    | ``/run/stst/<name>/rw``)                             |
++--------------------+------------------------------------------------------+
+| ``squashfs.comp``  | compressor for mksquashfs (default ``xz``)           |
++--------------------+------------------------------------------------------+
+| ``squashfs.opts``  | list of further mksquashfs arguments                 |
++--------------------+------------------------------------------------------+
+| ``ovl.opts``       | list of further OverlayFS options                    |
++--------------------+------------------------------------------------------+
+| ``signal.owner``   | owner of valid signal files, or ``any`` (default     |
+|                    | ``root``)                                            |
++--------------------+------------------------------------------------------+
+
+List values separate their elements with a vertical bar, because commas
+and spaces are taken by fstab: ``squashfs.opts=-b|1M|-no-xattrs``
+becomes the arguments ``-b 1M -no-xattrs``, ``upper.opts=size=2g|mode=0700``
+the mount options ``size=2g,mode=0700``. Quote the option string in the
+shell: ``mount -o '...'``. In conf.d, an option ``foo.bar`` is the
+variable ``STST_FOO_BAR``.
+
+
+Troubleshooting
+===============
+
+The stack is mounted read-only only
+   The upper or the overlay could not be mounted; the generation is
+   visible read-only (``onerror=ro``). Fix the cause and mount again,
+   the remaining steps are taken.
+
+"No valid current generation"
+   The store has no usable ``current`` pointer. ``stst info`` lists
+   pointers and generations; nothing is changed automatically.
+
+"is in use, refusing to commit"
+   A process uses the stack (see ``fuser -vm /usr/src``). Stop it and
+   try again.
+
+"The overlay ... is not mounted, but the upper stage holds changes"
+   See the warning in `Unmounting`_.
+
+
+Migration from squash_kernel
+============================
+
+Existing images can be taken over as generation 1 without packing them
+again::
+
+   rc-service squash_kernel stop
+   rc-update del squash_kernel boot
+   mkdir -p /var/lib/stst/kernel-src/gen
+   mv /var/cache/sqfs/kernel-src.sqfs /var/lib/stst/kernel-src/gen/00001.sqfs
+   cd /var/lib/stst/kernel-src
+   ln -s gen/00001.sqfs current
+   ln -s gen/00001.sqfs valid
+   sync
+   unsquashfs -s gen/00001.sqfs
+   rm -f /var/cache/sqfs/kernel-src.current.sqfs /var/cache/sqfs/kernel-src.old.sqfs
+
+Then configure the stack as shown above. To keep the old location, use
+``STST_SOURCE=/var/cache/sqfs/kernel-src`` or
+``STST_STOREDIR=/var/cache/sqfs``.

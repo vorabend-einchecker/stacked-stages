@@ -84,28 +84,54 @@ stackRecordFile() {
 # stackRecordWrite: write the record of the current stack.
 stackRecordWrite() {
 	mkdir -p "$stackRun" || return 1
-	printf 'world=%s\nsource=%s\ntarget=%s\noptions=%s\nfstab=%s\n' \
-		"${STST_WORLD:-mount}" "$stackStore" "$stackTarget" \
+	printf 'managed-by=%s\ndefined-by=%s\nsource=%s\nstore=%s\ntarget=%s\noptions=%s\nfstab=%s\n' \
+		"${STST_MANAGED_BY:-mount}" "${STST_DEFINED_BY:-mount options}" \
+		"${STST_SOURCE_SPEC:-$stackStore}" "$stackStore" "$stackTarget" \
 		"${STST_OPTIONS:-}" "${STST_FSTAB_OPTS:-}" >"$stackRun/stack.tmp" &&
 		mv -f "$stackRun/stack.tmp" "$stackRun/stack"
 }
 
-# stackRecordRead <file>: load a record; the definition is parsed again.
+# stackRecordRead <file>
+#
+# Loads a record. The definition is parsed again, but the store path is
+# the one recorded at mount time, not resolved anew: STST_STOREDIR may
+# have changed since.
 stackRecordRead() {
-	local line world src tgt opts fstab
+	local line managed defined src store tgt opts fstab
 	[ -r "$1" ] || return 1
 	while IFS= read -r line; do
 		case $line in
-		world=*) world=${line#world=} ;;
+		managed-by=*) managed=${line#managed-by=} ;;
+		defined-by=*) defined=${line#defined-by=} ;;
 		source=*) src=${line#source=} ;;
+		store=*) store=${line#store=} ;;
 		target=*) tgt=${line#target=} ;;
 		options=*) opts=${line#options=} ;;
 		fstab=*) fstab=${line#fstab=} ;;
 		esac
 	done <"$1"
 	configParse "${src:-}" "${tgt:-}" "${opts:-}" || return 1
-	STST_WORLD=${world:-mount}
+	STST_SOURCE=${store:-$STST_SOURCE}
+	STST_MANAGED_BY=${managed:-mount}
+	STST_DEFINED_BY=${defined:-mount options}
 	STST_FSTAB_OPTS=${fstab:-}
+}
+
+# stackRecordFindTarget <mount point>: name of the stack whose record has
+# this target.
+stackRecordFindTarget() {
+	local f line
+	for f in "${STST_RUN:-/run/stst}"/*/stack; do
+		[ -r "$f" ] || continue
+		while IFS= read -r line; do
+			if [ "$line" = "target=$1" ]; then
+				f=${f%/stack}
+				printf '%s\n' "${f##*/}"
+				return 0
+			fi
+		done <"$f"
+	done
+	return 1
 }
 
 # stackFindMounted <name>: print the mount point of the overlay of a
@@ -330,27 +356,56 @@ stackBusy() {
 	fuser -m "$stackTarget" >/dev/null 2>&1
 }
 
-# stackWantsCommit: commit when unmounting?
+# --- Signal files -------------------------------------------------------
 #
-# commit-requested in the store takes precedence over everything else,
-# because losing data is worse than an unwanted generation. After that,
-# nocommit (volatile below /run, consumed here, or persistent in the
-# store) suppresses the commit; otherwise commit= decides.
+# Signal files in the root of the stack (doc/design.rst, "Signaldateien"):
+#
+#   .stst-commit-once      commit at the next unmount; removed before the
+#                          build
+#   .stst-commit-always    commit at every unmount; part of the generation
+#   .stst-nocommit-once    no commit at the next unmount; removed then
+#   .stst-nocommit-always  no commit at any unmount; part of the generation
+#
+# A commit request wins over a no-commit request: losing data is worse
+# than an unwanted generation. Only files owned by signal.owner count
+# (default root; "any" accepts every owner).
+
+# stackSignalValid <file>: does the signal file exist and is it owned by
+# signal.owner?
+stackSignalValid() {
+	local want uid
+	[ -f "$1" ] || return 1
+	want=${STST_SIGNAL_OWNER:-root}
+	[ "$want" = any ] && return 0
+	uid=$(stat -c %u "$1" 2>/dev/null) || return 1
+	if [ "$uid" != "$(id -u "$want" 2>/dev/null)" ]; then
+		ewarn "Ignoring $1: not owned by $want"
+		return 1
+	fi
+	return 0
+}
+
+# stackSignalsRemoveOnce: remove the -once signal files, so that they are
+# neither committed nor reused.
+stackSignalsRemoveOnce() {
+	rm -f "$stackTarget/.stst-commit-once" "$stackTarget/.stst-nocommit-once"
+}
+
+# stackWantsCommit: commit when unmounting?
 stackWantsCommit() {
-	if [ -e "$stackStore/commit-requested" ]; then
-		einfo "Commit requested by $stackStore/commit-requested"
-		rm -f "$stackRun/nocommit"
-		return 0
-	fi
-	if [ -e "$stackRun/nocommit" ]; then
-		einfo "Commit suppressed by $stackRun/nocommit"
-		rm -f "$stackRun/nocommit"
-		return 1
-	fi
-	if [ -e "$stackStore/nocommit" ]; then
-		einfo "Commit suppressed by $stackStore/nocommit"
-		return 1
-	fi
+	local f
+	for f in .stst-commit-once .stst-commit-always; do
+		if stackSignalValid "$stackTarget/$f"; then
+			einfo "Commit requested by $stackTarget/$f"
+			return 0
+		fi
+	done
+	for f in .stst-nocommit-once .stst-nocommit-always; do
+		if stackSignalValid "$stackTarget/$f"; then
+			einfo "Commit suppressed by $stackTarget/$f"
+			return 1
+		fi
+	done
 	[ "${STST_COMMIT:-manual}" = shutdown ]
 }
 
@@ -358,7 +413,9 @@ stackWantsCommit() {
 #
 # Commits the merged view of the mounted stack. Refuses if the stack is in
 # use, if no overlay is mounted, and if the mounted generation is not
-# current (e.g. after a pointer was changed by hand).
+# current (e.g. after a pointer was changed by hand). The -once signal
+# files are removed first; without other changes there is nothing to
+# commit, also not for a commit signal.
 stackCommitView() {
 	local gen cur
 	if ! gen=$(stackOverlayGen); then
@@ -373,14 +430,12 @@ stackCommitView() {
 	ebegin "Checking $stackTarget for users"
 	! stackBusy
 	eend $? "$stackTarget is in use, refusing to commit" || return 1
+	stackSignalsRemoveOnce
 	if [ "${1:-}" != force ] && upperCall isEmpty; then
 		einfo "No changes in the upper stage, skipping commit"
-		rm -f "$stackStore/commit-requested"
 		return 0
 	fi
-	coreCommit "$stackTarget" || return 1
-	rm -f "$stackStore/commit-requested"
-	return 0
+	coreCommit "$stackTarget"
 }
 
 # stackUmount [nocommit]
@@ -395,27 +450,61 @@ stackUmount() {
 }
 
 stackUmountSteps() {
+	local gen
 	if stackOverlayGen >/dev/null; then
-		if [ "${1:-}" != nocommit ] && stackWantsCommit; then
-			stackCommitView || return 1
+		if [ "${1:-}" != nocommit ]; then
+			if stackWantsCommit; then
+				stackCommitView || return 1
+			fi
 		fi
-		ebegin "Overlay at $stackTarget"
+		stackSignalsRemoveOnce
+		ebegin "Unmounting overlay at $stackTarget"
 		umount "$stackTarget"
 		eend $? "$stackTarget is in use" || return 1
+	elif [ "$upperPlugin" != none ] && [ "${1:-}" != nocommit ] && ! upperCall isEmpty; then
+		# The merged view is gone, a commit is impossible. Never discard
+		# changes silently.
+		eerror "The overlay at $stackTarget is not mounted, but the upper stage holds changes"
+		eerror "Mount the stack again to commit them, or discard them explicitly (stst discard $stackName)"
+		return 1
 	fi
 
-	ebegin "Upper $(upperCall describe)"
+	ebegin "Discarding upper $(upperCall describe)"
 	upperCall discard
 	eend $? || return 1
 
-	ebegin "Generation at $stackLower"
 	if coreIsMountType "$stackLower" squashfs; then
+		gen=$(stackLowerGen) || {
+			eerror "The squashfs at $stackLower does not belong to $stackStore, leaving it mounted"
+			return 1
+		}
+		ebegin "Unmounting generation $gen at $stackLower"
 		umount "$stackLower"
+		eend $? || return 1
 	fi
-	eend $? || return 1
 	rm -f "$stackRun/stack"
 	rmdir "$stackRun" 2>/dev/null
 	return 0
+}
+
+# stackLowerGen: generation of the squashfs mounted at stackLower, known
+# from the backing file of its loop device. Exit code 1 if it does not
+# belong to this store or cannot be determined.
+stackLowerGen() {
+	local top dev backing gen store
+	top=$(coreTopMount "$stackLower")
+	[ "${top%% *}" = squashfs ] || return 1
+	dev=${top#* }
+	backing=/sys/block/${dev##*/}/loop/backing_file
+	[ -r "$backing" ] || return 1
+	backing=$(readlink -f "$(cat "$backing")")
+	store=$(readlink -f "$stackStore/gen")
+	case $backing in
+	"$store"/*) ;;
+	*) return 1 ;;
+	esac
+	gen=${backing##*/}
+	printf '%s\n' "${gen%.sqfs}"
 }
 
 # stackCommit [force]
@@ -507,8 +596,14 @@ stackPrint() {
 stackInfo() {
 	local gen p g
 	stackPrint stack "$stackName"
-	stackPrint world "${STST_WORLD:-mount}"
-	stackPrint source "$stackStore ($storePlugin)"
+	stackPrint managed-by "${STST_MANAGED_BY:-mount}"
+	stackPrint defined-by "${STST_DEFINED_BY:-mount options}"
+	if [ "${STST_SOURCE_SPEC:-$stackStore}" = "$stackStore" ]; then
+		stackPrint source "$stackStore"
+	else
+		stackPrint source "$STST_SOURCE_SPEC ($stackStore)"
+	fi
+	stackPrint store "$storePlugin"
 	stackPrint target "$stackTarget"
 	stackPrint options "${STST_OPTIONS:-}"
 	if gen=$(stackOverlayGen); then
