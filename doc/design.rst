@@ -825,6 +825,10 @@ fstab
 | ``signal.``    | Benutzername oder ``any``                  | ``root``       | Eigentümer, dessen Signaldateien zählen      |
 | ``owner``      |                                            |                | (siehe `Signaldateien`_)                     |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``progress``   | ``auto``, ``on``, ``off``                  | ``auto``       | Fortschrittsbalken beim Bau einer            |
+|                |                                            |                | Generation; ``auto``: wenn stdout ein        |
+|                |                                            |                | Terminal ist                                 |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``clone``      | ``auto``, ``reflink``, ``hardlink``,       | ``auto``       | Klonverfahren für ``writable``               |
 |                | ``copy``                                   |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -1135,6 +1139,11 @@ Definition wie bei ``mount``
 | ``gc <stapel>``               | Generationen und ``.part``-Reste aufräumen           | –                             |
 +-------------------------------+------------------------------------------------------+-------------------------------+
 | ``list``                      | bekannte und gemountete Stapel                       | –                             |
++-------------------------------+------------------------------------------------------+-------------------------------+
+| ``export-as <format>``        | Definition als Konfiguration ausgeben: ``fstab``     | –                             |
+| ``<stapel>``                  | (immer mit ``noauto``), ``confd``; später            |                               |
+|                               | ``kernel-cmdline`` für den Root-Stapel. Nur stdout,  |                               |
+|                               | stst schreibt nie selbst in die Konfiguration        |                               |
 +-------------------------------+------------------------------------------------------+-------------------------------+
 | ``checkpoint``, ``maint``,    | spätere Ausbaustufen                                 | ``mnt.system.rw``             |
 | ``seal``, ``dump``            |                                                      |                               |

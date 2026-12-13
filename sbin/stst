@@ -65,6 +65,11 @@ Commands:
   discard <stack>      discard all changes (mount again without commit)
   validate <stack>     set valid to current, then gc according to gc=
   gc <stack>           remove old generations and leftovers
+  export-as <format> <stack>
+                       print the definition of the stack as configuration:
+                       fstab (an fstab line with noauto) or confd (the
+                       content of /etc/conf.d/stst.<name>); redirect it
+                       where it belongs
   version              print the version
   help                 this help
 
@@ -73,6 +78,37 @@ umount.stst) or by the OpenRC service stst.<name>.
 
 Planned (see doc/design.rst): checkpoint, maint, seal, dump
 USAGE
+}
+
+# cliQuote <value>: single-quote a value for a shell fragment.
+cliQuote() {
+	printf "'%s'\n" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# cliExport <format>: print the definition of the loaded stack.
+cliExport() {
+	local o var v
+	case $1 in
+	fstab)
+		printf '%s %s stst %s,noauto 0 0\n' \
+			"$STST_SOURCE_SPEC" "$STST_TARGET" "$STST_OPTIONS"
+		;;
+	confd)
+		printf '# /etc/conf.d/stst.%s\n' "$STST_NAME"
+		printf '# exported by "stst export-as confd %s"\n' "$STST_NAME"
+		printf 'STST_TARGET=%s\n' "$(cliQuote "$STST_TARGET")"
+		if [ "$STST_SOURCE_SPEC" != "%stst/$STST_NAME" ]; then
+			printf 'STST_SOURCE=%s\n' "$(cliQuote "$STST_SOURCE_SPEC")"
+		fi
+		for o in $configOpts; do
+			[ "$o" = name ] && continue
+			var=$(configVarOf "$o")
+			eval "v=\${$var-}"
+			[ -n "$v" ] && printf '%s=%s\n' "$var" "$(cliQuote "$v")"
+		done
+		;;
+	esac
+	return 0
 }
 
 # cliResolve <name|mount point>: load the definition of a stack.
@@ -125,7 +161,7 @@ cliResolve() {
 }
 
 cliMain() {
-	local cmd arg flag
+	local cmd arg flag format
 	cmd=${1:-help}
 	[ $# -gt 0 ] && shift
 	case $cmd in
@@ -147,6 +183,16 @@ cliMain() {
 	checkpoint | maint | seal | dump)
 		coreDie "command '$cmd' is not implemented yet"
 		;;
+	export-as)
+		case ${1:-} in
+		fstab | confd) ;;
+		kernel-cmdline)
+			coreDie "export-as kernel-cmdline comes with the root stage"
+			;;
+		-h | --help) ;;
+		*) coreDie "export-as needs a format: fstab or confd" ;;
+		esac
+		;;
 	info | init | commit | discard | validate | gc) ;;
 	*)
 		cliUsage >&2
@@ -160,6 +206,12 @@ cliMain() {
 		return 0
 		;;
 	esac
+
+	format=
+	if [ "$cmd" = export-as ]; then
+		format=$1
+		shift
+	fi
 
 	coreMsgInit
 	case ${1:-} in
@@ -197,6 +249,7 @@ cliMain() {
 	discard) stackUmount nocommit && stackMount ;;
 	validate) coreValidate ;;
 	gc) coreGc ;;
+	export-as) cliExport "$format" ;;
 	esac
 }
 

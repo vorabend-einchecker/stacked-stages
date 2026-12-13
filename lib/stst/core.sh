@@ -233,6 +233,17 @@ corePtrGet() {
 
 # --- Transactions -------------------------------------------------------
 
+# coreProgressWanted: show the progress of long running steps?
+# STST_PROGRESS (option progress): on, off or auto (default; on if stdout
+# is a terminal, e.g. the console at shutdown).
+coreProgressWanted() {
+	case ${STST_PROGRESS:-auto} in
+	on) return 0 ;;
+	off) return 1 ;;
+	*) [ -t 1 ] ;;
+	esac
+}
+
 # coreCommit <view>
 #
 # Builds a new generation from the merged view, seals it and sets the
@@ -245,9 +256,19 @@ coreCommit() {
 	cur=$(corePtrGet current) || cur=
 	new=$(coreGenNext) || return 1
 
-	ebegin "Building generation $new"
-	storeCall genBuild "$view" "$new"
-	eend $? || return 1
+	if coreProgressWanted; then
+		# The progress bar of the build gets lines of its own; the result
+		# follows as the usual step line.
+		einfo "Building generation $new:"
+		storeCall genBuild "$view" "$new"
+		rc=$?
+		ebegin "Building generation $new"
+		eend $rc || return 1
+	else
+		ebegin "Building generation $new"
+		storeCall genBuild "$view" "$new"
+		eend $? || return 1
+	fi
 	faultPoint commitBuilt
 
 	ebegin "Sealing generation $new"
