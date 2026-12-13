@@ -78,9 +78,10 @@ esac
 exDir=$(testTmpDir)
 exOpts='name=ks,store=squashfs,upper.opts=size=2g|mode=0700,commit=shutdown,squashfs.opts=-b|1M'
 
-# The store is exported as absolute path, all defaults with a persistent
-# effect are exported, volatile ones only if set.
-assertEq "/var/lib/stst/ks /usr/src stst name=ks,store=squashfs,upper=tmpfs,upper.opts=size=2g|mode=0700,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=-b|1M,signal.owner=root,noauto 0 0" \
+# The store is exported as absolute path; all options are exported with
+# their effective value except progress, lower and upper.path, which are
+# exported only if set. Keyed lists are merged with their defaults.
+assertEq "/var/lib/stst/ks /usr/src stst name=ks,store=squashfs,upper=tmpfs,upper.opts=size=2g|mode=0700,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=-b|1M,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0" \
 	"$(runStst export-as fstab -o "$exOpts" %stst/ks /usr/src 2>&1)" "export-as fstab"
 
 # Fixed point: an exported fstab line, read back, exports the same line.
@@ -108,6 +109,39 @@ assertEq "$(cat "$exDir/conf.d/stst.ks")" "$exOut" "confd export is a fixed poin
 case $(runStst export-as confd -o "$exOpts" /srv/ks /usr/src 2>&1) in
 *"STST_SOURCE='/srv/ks'"*) ;;
 *) testFail "absolute source not exported to conf.d" ;;
+esac
+
+# Merge key by key: the value of the admin wins, other defaults stay.
+case $(runStst export-as fstab -o 'name=m,store=squashfs,ovl.opts=index=on|xino=off' /s /m 2>&1) in
+*'ovl.opts=redirect_dir=off|metacopy=off|index=on|xino=off,'*) ;;
+*) testFail "ovl.opts not merged with its defaults" ;;
+esac
+case $(runStst export-as fstab -o 'name=m,store=squashfs,upper.opts=size=1g' /s /m 2>&1) in
+*'upper.opts=mode=0755|size=1g,'*) ;;
+*) testFail "upper.opts not merged with its defaults" ;;
+esac
+
+# An empty squashfs.opts is a decision and is exported as such; it stays
+# a fixed point through fstab and conf.d.
+exOut=$(runStst export-as fstab -o 'name=e,store=squashfs,squashfs.opts=' /s /e 2>&1)
+case $exOut in
+*',squashfs.opts=,'*) ;;
+*) testFail "empty squashfs.opts not exported: $exOut" ;;
+esac
+runStst export-as confd -o 'name=e,store=squashfs,squashfs.opts=' /s /e >"$exDir/conf.d/stst.e"
+grep -qx "STST_SQUASHFS_OPTS=''" "$exDir/conf.d/stst.e" ||
+	testFail "empty squashfs.opts not in conf.d export"
+exOut=$(export STST_FSTAB=/dev/null STST_CONFDIR="$exDir/conf.d" STST_RCCONF=/dev/null
+	runStst export-as confd e 2>&1)
+assertEq "$(cat "$exDir/conf.d/stst.e")" "$exOut" "conf.d export with empty list is a fixed point"
+
+# Options exported only if set.
+case $(runStst export-as fstab -o 'name=p,store=squashfs' /s /p 2>&1) in
+*progress=* | *lower=* | *upper.path=*) testFail "ifset option exported without being set" ;;
+esac
+case $(runStst export-as fstab -o 'name=p,store=squashfs,progress=off' /s /p 2>&1) in
+*progress=off*) ;;
+*) testFail "progress not exported when set" ;;
 esac
 
 assertStatus 1 "export-as without format" runStst export-as

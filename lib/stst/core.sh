@@ -133,6 +133,51 @@ coreListCommas() {
 	printf '%s\n' "$1" | tr '|' ','
 }
 
+# coreListMerge <default> <list>
+#
+# Merges two lists of key=value elements key by key, like mount merges
+# its options: elements of <default> whose key is not in <list> come
+# first, then all elements of <list>. An element without "=" is its own
+# key.
+coreListMerge() {
+	local e k out
+	out=
+	for e in $(printf '%s\n' "$1" | tr '|' ' '); do
+		k=${e%%=*}
+		case "|$2|" in
+		*"|$k="* | *"|$k|"*) continue ;;
+		esac
+		out=${out:+$out|}$e
+	done
+	for e in $(printf '%s\n' "$2" | tr '|' ' '); do
+		out=${out:+$out|}$e
+	done
+	printf '%s\n' "$out"
+}
+
+# coreOptValue <option>
+#
+# Effective value of an option: keyed lists (upper.opts, ovl.opts) merged
+# with their default; squashfs.opts as set (also empty) or the default;
+# everything else as set or the default (defaults.sh).
+coreOptValue() {
+	local var def set val
+	var=STST_$(printf '%s\n' "$1" | tr 'a-z.' 'A-Z_')
+	eval "def=\${ststDef_$(printf '%s' "$1" | tr . _)-}"
+	eval "set=\${$var+x} val=\${$var-}"
+	case $1 in
+	upper.opts | ovl.opts) coreListMerge "$def" "$val" ;;
+	squashfs.opts)
+		if [ -n "$set" ]; then
+			printf '%s\n' "$val"
+		else
+			printf '%s\n' "$def"
+		fi
+		;;
+	*) printf '%s\n' "${val:-$def}" ;;
+	esac
+}
+
 # --- Plugins ------------------------------------------------------------
 
 # pluginLoad <kind> <name>

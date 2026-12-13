@@ -11,7 +11,8 @@
 # Configuration:
 #   STST_SQUASHFS_COMP   compressor for mksquashfs (default: xz)
 #   STST_SQUASHFS_OPTS   further mksquashfs arguments as a list, e.g.
-#                        "-b|1M|-no-xattrs" (option squashfs.opts)
+#                        "-b|1M|-no-xattrs" (option squashfs.opts); set,
+#                        also empty, it replaces the default
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -82,14 +83,14 @@ store_squashfs_genBuild() {
 		# shellcheck disable=SC2046
 		mksquashfs "$1" "$part" -noappend $(store_squashfs_quietOpt) \
 			-comp "${STST_SQUASHFS_COMP:-$ststDef_squashfs_comp}" \
-			$(coreListWords "${STST_SQUASHFS_OPTS:-}") || return 1
+			$(coreListWords "$(coreOptValue squashfs.opts)") || return 1
 		# The progress bar ends without a newline.
 		echo
 	else
 		# shellcheck disable=SC2046
 		mksquashfs "$1" "$part" -noappend -no-progress \
 			-comp "${STST_SQUASHFS_COMP:-$ststDef_squashfs_comp}" \
-			$(coreListWords "${STST_SQUASHFS_OPTS:-}") >/dev/null ||
+			$(coreListWords "$(coreOptValue squashfs.opts)") >/dev/null ||
 			return 1
 	fi
 	faultPoint genBuild

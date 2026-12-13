@@ -62,6 +62,20 @@ configParse /s /x 'store=squashfs,keep=3'
 configParse /s /x 'store=squashfs'
 assertEq "" "$STST_KEEP" "values do not survive the next parse"
 
+# Merging keyed lists.
+assertEq "a=1|c=3|b=9|d=4" "$(coreListMerge 'a=1|b=2|c=3' 'b=9|d=4')" "coreListMerge"
+assertEq "a=1|b=2" "$(coreListMerge 'a=1|b=2' '')" "coreListMerge without values"
+assertEq "b=2|x" "$(coreListMerge 'x|b=2' 'x')" "coreListMerge key without value"
+assertEq "x|b=2" "$(coreListMerge '' 'x|b=2')" "coreListMerge without default"
+STST_OVL_OPTS='index=on'
+assertEq "redirect_dir=off|metacopy=off|index=on" "$(coreOptValue ovl.opts)" "coreOptValue ovl.opts"
+unset STST_OVL_OPTS
+assertEq "mode=0755" "$(coreOptValue upper.opts)" "coreOptValue upper.opts default"
+STST_SQUASHFS_OPTS=
+assertEq "" "$(coreOptValue squashfs.opts)" "empty squashfs.opts replaces the default"
+unset STST_SQUASHFS_OPTS
+assertEq 1 "$(coreOptValue keep)" "coreOptValue scalar default"
+
 # List helpers.
 assertEq "-b 1M -x" "$(coreListWords '-b|1M|-x')" "coreListWords"
 assertEq "size=1m,mode=0700" "$(coreListCommas 'size=1m|mode=0700')" "coreListCommas"

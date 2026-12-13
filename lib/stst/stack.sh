@@ -338,7 +338,7 @@ stackMountSteps() {
 "*}
 	work=${dirs#*"
 "}
-	mount -t overlay -o "lowerdir=$stackLower,upperdir=$upper,workdir=$work,redirect_dir=off,metacopy=off,index=off${STST_OVL_OPTS:+,$(coreListCommas "$STST_OVL_OPTS")}" \
+	mount -t overlay -o "lowerdir=$stackLower,upperdir=$upper,workdir=$work,$(coreListCommas "$(coreOptValue ovl.opts)")" \
 		"$(stackSource "$gen")" "$stackTarget"
 	eend $? || {
 		stackDegraded "Overlay failed"

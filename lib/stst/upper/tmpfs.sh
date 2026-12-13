@@ -9,9 +9,9 @@
 # generation the content refers to.
 #
 # Configuration:
-#   STST_UPPER_OPTS   mount options of the tmpfs as a list, e.g.
-#                     "size=2g|mode=0755" (option upper.opts); default
-#                     mode=0755 and the kernel default size (half the RAM)
+#   STST_UPPER_OPTS   mount options of the tmpfs as a list, e.g. "size=2g"
+#                     (option upper.opts); merged key by key with the
+#                     default from defaults.sh
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -21,7 +21,7 @@ upper_tmpfs_caps() {
 
 # upper_tmpfs_describe: short description for messages.
 upper_tmpfs_describe() {
-	printf 'tmpfs%s at %s\n' "${STST_UPPER_OPTS:+ ($(coreListCommas "$STST_UPPER_OPTS"))}" \
+	printf 'tmpfs (%s) at %s\n' "$(coreListCommas "$(coreOptValue upper.opts)")" \
 		"$stackUpperPath"
 }
 
@@ -33,7 +33,7 @@ upper_tmpfs_mount() {
 	local base
 	if ! coreIsMountType "$stackUpperPath" tmpfs; then
 		mkdir -p "$stackUpperPath" || return 1
-		mount -t tmpfs -o "mode=0755${STST_UPPER_OPTS:+,$(coreListCommas "$STST_UPPER_OPTS")}" \
+		mount -t tmpfs -o "$(coreListCommas "$(coreOptValue upper.opts)")" \
 			"stst-upper:$stackName" "$stackUpperPath" || return 1
 	fi
 	if [ -f "$stackUpperPath/base" ]; then
