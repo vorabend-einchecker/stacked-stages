@@ -67,15 +67,18 @@ Commands:
   gc <stack>           remove old generations and leftovers
   export-as <format> <stack>
                        print the definition of the stack as configuration:
-                       fstab (an fstab line with noauto) or confd (the
-                       content of /etc/conf.d/stst.<name>), including all
-                       defaults with a persistent effect and the store as
-                       absolute path; redirect it where it belongs
+                       fstab (an fstab line with noauto), confd (the
+                       content of /etc/conf.d/stst.<name>) or
+                       kernel-cmdline (init= and stst.root= for the root
+                       stack), including all defaults with a persistent
+                       effect and the store as absolute path; redirect it
+                       where it belongs
   version              print the version
   help                 this help
 
 Mounting and unmounting are done by mount and umount (mount.stst,
-umount.stst) or by the OpenRC service stst.<name>.
+umount.stst) or by the OpenRC service stst.<name>. The root stack is
+assembled at boot by stst-init (init=/sbin/stst-init stst.root=<options>).
 
 Planned (see doc/design.rst): checkpoint, maint, seal, dump
 USAGE
@@ -119,6 +122,22 @@ cliExport() {
 			opts=$opts,$o=$v
 		done
 		printf '%s %s stst %s,noauto 0 0\n' "$STST_SOURCE" "$STST_TARGET" "$opts"
+		;;
+	kernel-cmdline)
+		if [ "$STST_TARGET" != / ] || [ "$STST_SOURCE" != / ]; then
+			eerror "Only the root stack (store and mount point /) goes to the kernel command line"
+			return 1
+		fi
+		opts=name=$STST_NAME
+		for o in $configOpts; do
+			case $o in
+			# Set by stst-init itself.
+			name | lower | upper.path) continue ;;
+			esac
+			v=$(cliExportValue "$o") || continue
+			opts=$opts,$o=$v
+		done
+		printf 'init=/sbin/stst-init stst.root=%s\n' "$opts"
 		;;
 	confd)
 		printf '# /etc/conf.d/stst.%s\n' "$STST_NAME"
@@ -209,12 +228,9 @@ cliMain() {
 		;;
 	export-as)
 		case ${1:-} in
-		fstab | confd) ;;
-		kernel-cmdline)
-			coreDie "export-as kernel-cmdline comes with the root stage"
-			;;
+		fstab | confd | kernel-cmdline) ;;
 		-h | --help) ;;
-		*) coreDie "export-as needs a format: fstab or confd" ;;
+		*) coreDie "export-as needs a format: fstab, confd or kernel-cmdline" ;;
 		esac
 		;;
 	info | init | commit | discard | validate | gc) ;;
@@ -370,7 +386,10 @@ umount.stst)
 	exit $?
 	;;
 stst-init)
-	coreDie "frontend '$ststProg' is not implemented yet"
+	# shellcheck source=../lib/stst/root.sh
+	. "$STST_LIBDIR/root.sh"
+	rootMain "$@"
+	exit $?
 	;;
 *)
 	coreDie "unknown program name: '$ststProg'"

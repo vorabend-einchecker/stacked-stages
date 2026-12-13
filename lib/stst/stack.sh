@@ -50,15 +50,23 @@ stackSetup() {
 		esac
 	done
 	# Store and upper must not be inside the stack: a commit would read
-	# itself, and the store would be hidden below the overlay.
-	for v in "$stackStore" "$stackUpperPath"; do
-		case $v/ in
-		"$stackTarget"/*)
-			eerror "$v must not be inside the stack at $stackTarget"
-			return 1
-			;;
-		esac
-	done
+	# itself, and the store would be hidden below the overlay. The root
+	# stack is the exception: stst-init moves store and upper below
+	# /.stst-mnt before the switch (doc/design.rst, Root-Stapel).
+	if [ "$storePlugin" = plain ] && [ "$stackTarget" != / ]; then
+		eerror "store=plain is for the root stack only"
+		return 1
+	fi
+	if [ "$stackTarget" != / ]; then
+		for v in "$stackStore" "$stackUpperPath"; do
+			case $v/ in
+			"$stackTarget"/*)
+				eerror "$v must not be inside the stack at $stackTarget"
+				return 1
+				;;
+			esac
+		done
+	fi
 	case ${STST_ONERROR:-$ststDef_onerror} in
 	ro | fail) ;;
 	*)

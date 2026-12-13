@@ -739,10 +739,14 @@ Prüfen und verweigern
    Wie bisher: ``fuser -m``; ist der Baum belegt, wird der Commit
    verweigert und protokolliert.
 
-Shutdown nach ``killprocs``
-   Im OpenRC-Shutdown-Runlevel läuft der Commit nach ``killprocs`` und vor
-   ``mount-ro`` (Reihenfolge zu verifizieren). Danach gibt es keine
-   Schreiber mehr. Für den Root-Stapel ist das der Regelfall.
+Shutdown vor ``localmount``
+   ``localmount`` hängt beim Herunterfahren alle Dateisysteme aus und
+   beendet dabei per ``fuser -k`` alle Prozesse, die sie benutzen (laut
+   OpenRC-Quelltext, ``do_unmount``). Ein Commit muss also vorher laufen,
+   wenn die Dienste des Default-Runlevels schon gestoppt sind, Logins aber
+   noch leben können. Ist der Baum dann noch belegt, wird der Commit
+   verweigert und gemeldet. Der spätere Root-Commit braucht einen anderen
+   Zeitpunkt (nach ``killprocs``, vor ``mount-ro``).
 
 Eingefrorener Upper (spätere Ausbaustufe)
    ``mount -o remount,ro`` des Overlays, danach Commit aus der nun
@@ -1228,10 +1232,16 @@ OpenRC-Services
    Varianten sind daher eigene Kommandos.
 
 ``stst-shutdown``
-   Shutdown-Runlevel, nach ``killprocs``, vor ``mount-ro``. Kümmert sich
-   um alle noch gemounteten Stapel mit Kennzeichen ``stst:<name>@<gen>``,
-   beider Verwaltungsarten, anhand ihres Laufzeitdatensatzes: Commit gemäß
-   ``commit=`` und Signaldateien, danach Aushängen. Insbesondere ``/``.
+   Dienst im Boot-Runlevel mit ``need localmount``; er wird also vor
+   ``localmount`` gestoppt, und nur beim Herunterfahren
+   (``RC_GOINGDOWN``) tut sein ``stop`` etwas. Er hängt alle gemounteten
+   Stapel aus, die durch mount verwaltet werden, innerste zuerst, anhand
+   ihres Laufzeitdatensatzes: Commit gemäß ``commit=`` und
+   Signaldateien. Stapel, die durch OpenRC verwaltet werden, hängt ihr
+   eigener Dienst ``stst.<name>`` aus. Den Root-Stapel lässt er in Ruhe;
+   ``mount-ro`` macht ihn read-only. Der Root-Commit beim Shutdown
+   (spätere Ausbaustufe) braucht einen eigenen Dienst im
+   Shutdown-Runlevel nach ``killprocs`` und vor ``mount-ro``.
 
 ``stst-validate``
    Default-Runlevel, spät. Setzt ``valid`` für Stapel mit
@@ -1267,22 +1277,81 @@ vorhandenes Initramfs zu verändern.
 Ablauf
 ------
 
+Am RPi (Alpine, ``mkinitfs``, Root auf LVM) geprüft: Das Initramfs reicht
+``init=`` durch, und Parameter mit Punkt (``stst.*``) kommen nicht als
+Umgebung bei ``init`` an, Parameter ohne Punkt schon. ``stst-init`` liest
+deshalb ``/proc/cmdline``. ``/run`` ist beim Start noch nicht gemountet.
+
 #. ``/proc`` mounten, falls nötig, und ``/proc/cmdline`` auswerten.
-   Parameter mit Punkt (``stst.*``) reicht der Kernel nicht als
-   Umgebung an ``init`` weiter (zu verifizieren); ``stst-init`` liest
-   daher grundsätzlich ``/proc/cmdline``.
-#. Läuft ``stst-init`` nicht als PID 1: Abbruch.
-#. Bei ``stst=off`` oder ``stst.mode=maint`` mit ``plain``-Store:
-   sofort das ursprüngliche Init starten (siehe unten).
-#. Generation bereitstellen; beim ``plain``-Store die Wurzel per Bind,
-   anschließend ``remount,bind,ro`` (in ``init-overlay`` fehlte das,
-   ``robase`` war beschreibbar sichtbar).
-#. Zwischenschichten und Upper bereitstellen, Overlay mit Quelle
-   ``stst:root@<gen>`` mounten.
-#. Vorhandene Mounts (``/dev``, ``/proc`` …) verschieben; Store,
-   Generation, Zwischenschichten und Upper unter ``/.stst/`` der neuen
-   Wurzel erreichbar machen.
-#. ``pivot_root . .stst/pivot`` und ``exec chroot . <init> <argumente>``.
+#. Läuft ``stst-init`` nicht als PID 1: Abbruch mit Meldung.
+#. Bei ``stst=off`` (Alias ``overlay=disable``), bei ``stst.mode=maint``
+   und ohne ``stst.root=``: ein selbst gemountetes ``/proc`` wieder
+   aushängen und sofort das ursprüngliche Init starten. Die Wurzel bleibt
+   so, wie ``ro``/``rw`` auf der Kernel-Kommandozeile es bestimmt.
+#. Fehlende Module laden (``overlay``), nur als Versuch.
+#. Das Root-Dateisystem read-only machen (``mount -o remount,ro /``,
+   also den Superblock, nicht nur den Mount), siehe `Untere Schicht
+   read-only`_.
+#. Unter ``/.stst-mnt`` einen kleinen tmpfs als Behälter mounten. Darin:
+
+   ``lower``
+      Die Wurzel per Bind, ``remount,bind,ro`` (in ``init-overlay``
+      fehlte das, ``robase`` war beschreibbar sichtbar).
+   ``rw``
+      Der Upper: ein eigener tmpfs mit ``upper.opts``, darin ``upper/``
+      und ``work/``.
+   ``merged``
+      Das Overlay mit Quelle ``stst:root@plain``.
+
+#. Alle übrigen Mounts der alten Wurzel (``/dev``, ``/proc``, ``/sys``,
+   ``/usr`` …) per ``mount --rbind`` ins Overlay übernehmen. Kopieren
+   statt Verschieben: Die Werkzeuge in einem eigenen ``/usr`` bleiben bis
+   zum Wechsel und für einen Rückbau benutzbar; das Aushängen der alten
+   Wurzel nach ``pivot_root`` löst die Originale. ``/run`` als tmpfs
+   anlegen (``STST_RUNSIZE``), falls keiner da ist,
+   und den Laufzeitdatensatz schreiben (``managed-by stst-init``,
+   ``defined-by kernel cmdline``).
+#. ``lower`` und ``rw`` nach ``/.stst-mnt/`` der neuen Wurzel verschieben.
+#. ``pivot_root . .stst-mnt/old``, die alte Wurzel lazy aushängen und
+   ``exec chroot . <init> <argumente>``. PID 1 bleibt erhalten.
+
+Nach dem Boot sind ``/.stst-mnt/lower`` (das ursprüngliche Root,
+read-only) und ``/.stst-mnt/rw`` (der Upper) zur Diagnose sichtbar.
+``/.stst-mnt`` muss auf dem Root-Dateisystem als leeres Verzeichnis
+existieren; ``stst-init`` legt es an, solange die Wurzel noch beschreibbar
+ist, ``make install`` ebenfalls.
+
+Alle Mounts von ``stst-init`` laufen mit ``mount -n``: Die Wurzel ist
+read-only und ``/run`` fehlt noch, util-linux ``mount`` meldet sonst einen
+Fehler beim Schreiben von ``/run/mount/utab``, obwohl der Mount gelang.
+
+Scheitert ein Schritt vor dem Wechsel, baut ``stst-init``
+das Erreichte zurück, stellt den ursprünglichen ``ro``/``rw``-Zustand der
+Wurzel wieder her und folgt ``stst.onerror=``. Jede Stufe meldet sich auf
+der Konsole und zusätzlich über ``/dev/kmsg``, also auch in ``dmesg``.
+
+Untere Schicht read-only
+------------------------
+
+Mit aktivem stst ist das sichtbare ``/`` das Overlay und beschreibbar
+(oder mit ``upper=none`` read-only). Die untere Schicht, also das
+ursprüngliche Root-Gerät, mountet ``stst-init`` immer read-only, auch
+wenn die Kernel-Kommandozeile ``rw`` verlangt:
+
+* OverlayFS verbietet Änderungen an der unteren Schicht, solange das
+  Overlay gemountet ist.
+* Nur ein read-only eingehängtes Dateisystem übersteht Stromausfälle
+  sicher.
+
+Ohne aktives stst (``stst=off``, ``stst.mode=maint``, kein
+``stst.root=``) gilt die Kernel-Kommandozeile unverändert.
+
+Jeder Commit in eine beschreibbare untere Schicht (``plain``,
+``writable``) muss diese vorübergehend ``rw`` mounten und danach wieder
+``ro``. Dieses Zeitfenster ist im Stromausfall-Konzept zu
+berücksichtigen. In der ersten Ausbaustufe hat ein ``plain``-Root keinen
+Commit; ``stst commit`` meldet das, gewartet wird über
+``stst.mode=maint``.
 
 Verkettung zum ursprünglichen Init
 ----------------------------------
@@ -1295,12 +1364,13 @@ Verkettung zum ursprünglichen Init
 * Die eigenen Argumente von ``stst-init`` (z. B. ``single`` oder alles
   nach ``--`` auf der Kernel-Kommandozeile) werden unverändert
   weitergereicht.
-* Fehlerpolitik ``stst.onerror=``:
+* Fehlerpolitik ``stst.onerror=``. Im Vordergrund steht, dass das Gerät
+  erreichbar bleibt („nach Hause humpeln“):
 
-  ``ro`` (Default)
-     Ursprüngliches Init auf der unveränderten Wurzel, read-only.
-  ``init``
-     Ursprüngliches Init auf der unveränderten Wurzel, wie gemountet.
+  ``init`` (Default)
+     Ursprüngliches Init auf der unveränderten Wurzel, im ursprünglichen
+     ``ro``/``rw``-Zustand; deutliche Meldung auf Konsole und in
+     ``dmesg``.
   ``shell``
      Notfall-Shell.
   ``panic``
@@ -1371,9 +1441,11 @@ Initramfs-Hook
    unverändert fort und startet das Init aus seinem ``init=``;
    ``stst.init`` ist in diesem Modus überflüssig.
 
-Der Hook-Modus ist nötig, wenn das Root selbst nur über das Initramfs
-erreichbar ist (Verschlüsselung, LVM, Netzwerk), oder wenn man die
-Integration ins Initramfs bevorzugt. Die Bibliothek ist dafür
+Zurückgestellt: Der Wrapper genügt auch, wenn das Root nur über das
+Initramfs erreichbar ist (am RPi mit Root auf LVM geprüft), solange das
+Initramfs ``init=`` durchreicht. Es gibt keine Sonderwege für einzelne
+Initramfs-Systeme; der Hook-Modus kommt nur, wenn ein Fall ihn wirklich
+braucht. Die Bibliothek ist dafür
 busybox-ash-kompatibel und wird ins Initramfs übernommen.
 
 
@@ -1575,10 +1647,10 @@ andere Dateisysteme gemountet sind.
 Offene Punkte und zu verifizierende Annahmen
 ============================================
 
-* Reicht das Alpine-Initramfs ``init=`` an das gemountete Root weiter?
-  Wie verhält sich ``overlaytmpfs`` dazu?
-* Reihenfolge ``killprocs`` und ``mount-ro`` im OpenRC-Shutdown-Runlevel
-  auf Alpine und Gentoo.
+* Wie verhält sich ``overlaytmpfs`` des Alpine-Initramfs zu
+  ``stst-init``? (``init=`` reicht das Initramfs durch, am RPi geprüft.)
+* Root-Commit beim Shutdown: Reihenfolge ``killprocs`` und ``mount-ro``
+  im OpenRC-Shutdown-Runlevel auf Alpine und Gentoo.
 * busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
   der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
   weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper
