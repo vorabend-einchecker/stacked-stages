@@ -78,7 +78,9 @@ esac
 exDir=$(testTmpDir)
 exOpts='name=ks,store=squashfs,upper.opts=size=2g|mode=0700,commit=shutdown,squashfs.opts=-b|1M'
 
-assertEq "%stst/ks /usr/src stst $exOpts,noauto 0 0" \
+# The store is exported as absolute path, all defaults with a persistent
+# effect are exported, volatile ones only if set.
+assertEq "/var/lib/stst/ks /usr/src stst name=ks,store=squashfs,upper=tmpfs,upper.opts=size=2g|mode=0700,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=-b|1M,signal.owner=root,noauto 0 0" \
 	"$(runStst export-as fstab -o "$exOpts" %stst/ks /usr/src 2>&1)" "export-as fstab"
 
 # Fixed point: an exported fstab line, read back, exports the same line.
@@ -87,12 +89,15 @@ exOut=$(export STST_FSTAB="$exDir/fstab" STST_CONFDIR="$exDir/none"
 	runStst export-as fstab ks 2>&1)
 assertEq "$(cat "$exDir/fstab")" "$exOut" "fstab export is a fixed point"
 
-# Fixed point for conf.d; STST_SOURCE is left out for %stst/<name>.
+# Fixed point for conf.d; the store is written as absolute path.
 mkdir -p "$exDir/conf.d"
 runStst export-as confd -o "$exOpts" %stst/ks /usr/src >"$exDir/conf.d/stst.ks"
-case $(cat "$exDir/conf.d/stst.ks") in
-*STST_SOURCE*) testFail "STST_SOURCE exported for the default source" ;;
-esac
+grep -qx "STST_SOURCE='/var/lib/stst/ks'" "$exDir/conf.d/stst.ks" ||
+	testFail "store not exported as absolute path: $(cat "$exDir/conf.d/stst.ks")"
+grep -qx "STST_KEEP='1'" "$exDir/conf.d/stst.ks" ||
+	testFail "persistent default keep not exported"
+grep -q "STST_PROGRESS" "$exDir/conf.d/stst.ks" &&
+	testFail "volatile default progress exported"
 grep -qx "STST_UPPER_OPTS='size=2g|mode=0700'" "$exDir/conf.d/stst.ks" ||
 	testFail "list value not quoted: $(cat "$exDir/conf.d/stst.ks")"
 exOut=$(export STST_FSTAB=/dev/null STST_CONFDIR="$exDir/conf.d" STST_RCCONF=/dev/null

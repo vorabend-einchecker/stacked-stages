@@ -81,14 +81,14 @@ store_squashfs_genBuild() {
 	if coreProgressWanted; then
 		# shellcheck disable=SC2046
 		mksquashfs "$1" "$part" -noappend $(store_squashfs_quietOpt) \
-			-comp "${STST_SQUASHFS_COMP:-xz}" \
+			-comp "${STST_SQUASHFS_COMP:-$ststDef_squashfs_comp}" \
 			$(coreListWords "${STST_SQUASHFS_OPTS:-}") || return 1
 		# The progress bar ends without a newline.
 		echo
 	else
 		# shellcheck disable=SC2046
 		mksquashfs "$1" "$part" -noappend -no-progress \
-			-comp "${STST_SQUASHFS_COMP:-xz}" \
+			-comp "${STST_SQUASHFS_COMP:-$ststDef_squashfs_comp}" \
 			$(coreListWords "${STST_SQUASHFS_OPTS:-}") >/dev/null ||
 			return 1
 	fi

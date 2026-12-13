@@ -13,6 +13,10 @@
 # shellcheck disable=SC2034 # used by sbin/stst
 STST_VERSION='0.0.0-dev'
 
+# All defaults live in defaults.sh.
+# shellcheck source=defaults.sh
+. "$STST_LIBDIR/defaults.sh"
+
 # Name of the running frontend for messages; set by sbin/stst.
 ststProg=${ststProg:-stst}
 
@@ -237,7 +241,7 @@ corePtrGet() {
 # STST_PROGRESS (option progress): on, off or auto (default; on if stdout
 # is a terminal, e.g. the console at shutdown).
 coreProgressWanted() {
-	case ${STST_PROGRESS:-auto} in
+	case ${STST_PROGRESS:-$ststDef_progress} in
 	on) return 0 ;;
 	off) return 1 ;;
 	*) [ -t 1 ] ;;
@@ -286,11 +290,11 @@ coreCommit() {
 	faultPoint commitCurrent
 	eend $rc || return 1
 
-	if [ "${STST_VALIDATE:-build}" = build ]; then
+	if [ "${STST_VALIDATE:-$ststDef_validate}" = build ]; then
 		coreValidate "$new" || return 1
 	else
 		faultPoint commitValid
-		if [ "${STST_GC:-auto}" = auto ]; then
+		if [ "${STST_GC:-$ststDef_gc}" = auto ]; then
 			coreGc || return 1
 		fi
 	fi
@@ -323,7 +327,7 @@ coreValidate() {
 	ptrCall set "$stackStore" valid "$gen"
 	eend $? || return 1
 	faultPoint commitValid
-	if [ "${STST_GC:-auto}" = auto ]; then
+	if [ "${STST_GC:-$ststDef_gc}" = auto ]; then
 		coreGc || return 1
 	fi
 	return 0
@@ -337,7 +341,7 @@ coreValidate() {
 # resolved, only unsealed leftovers are removed.
 coreGc() {
 	local keep cur valid g n curNum older rc
-	keep=${STST_KEEP:-1}
+	keep=${STST_KEEP:-$ststDef_keep}
 	case $keep in
 	'' | *[!0-9]* | 0)
 		eerror "Invalid keep value: '$keep'"

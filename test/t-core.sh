@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 coreLibDir=$(testTmpDir)
-cp "$TEST_TOPDIR/lib/stst/core.sh" "$coreLibDir/"
+cp "$TEST_TOPDIR/lib/stst/core.sh" "$TEST_TOPDIR/lib/stst/defaults.sh" "$coreLibDir/"
 mkdir -p "$coreLibDir/store"
 
 # Test plugin with two operations.
@@ -32,11 +32,11 @@ ststProg=stst-test
 assertStatus 0 "faultPoint without STST_FAULT" faultPoint genBuild
 # shellcheck disable=SC2086
 assertStatus 0 "faultPoint with another step" \
-	env STST_FAULT=genSeal $STST_SHELL -c \
+	env STST_LIBDIR="$coreLibDir" STST_FAULT=genSeal $STST_SHELL -c \
 	'. "$0"; faultPoint genBuild' "$coreLibDir/core.sh"
 # shellcheck disable=SC2086
 assertStatus 99 "faultPoint with matching step" \
-	env STST_FAULT=genBuild $STST_SHELL -c \
+	env STST_LIBDIR="$coreLibDir" STST_FAULT=genBuild $STST_SHELL -c \
 	'. "$0"; faultPoint genBuild' "$coreLibDir/core.sh"
 
 # --- coreIsName -------------------------------------------------------

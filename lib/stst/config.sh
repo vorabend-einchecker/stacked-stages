@@ -101,7 +101,7 @@ configReset() {
 # configResolveSource <source>: print the store path of a source.
 configResolveSource() {
 	case $1 in
-	%stst/?*) printf '%s/%s\n' "${STST_STOREDIR:-/var/lib/stst}" "${1#%stst/}" ;;
+	%stst/?*) printf '%s/%s\n' "${STST_STOREDIR:-$ststDefStoredir}" "${1#%stst/}" ;;
 	/*) printf '%s\n' "$1" ;;
 	*) return 1 ;;
 	esac

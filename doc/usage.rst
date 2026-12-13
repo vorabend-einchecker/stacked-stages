@@ -243,20 +243,35 @@ by hand that works, as configuration. It only prints; redirect the
 output where it belongs::
 
    # stst export-as fstab kernel-src
-   %stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,noauto 0 0
+   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,signal.owner=root,noauto 0 0
 
    # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
    # cat /etc/conf.d/stst.kernel-src
    # /etc/conf.d/stst.kernel-src
    # exported by "stst export-as confd kernel-src"
    STST_TARGET='/usr/src'
+   STST_SOURCE='/var/lib/stst/kernel-src'
    STST_STORE='squashfs'
+   STST_UPPER='tmpfs'
+   STST_MODE='sealed'
    STST_COMMIT='shutdown'
+   STST_KEEP='1'
+   ...
+
+The export is meant to keep working when a default of stst changes in a
+later version:
+
+* The store is written as absolute path, even if it was given as
+  ``%stst/<dir>``.
+* All options whose default leaves a trace in persistent data (store and
+  upper type, commit, generations kept, pointers, compression, signal
+  owner, hook directory) are written, also if they were not set.
+* Volatile options (``upper.path``, ``lower``, ``upper.opts``,
+  ``ovl.opts``, ``onerror``, ``progress``) are written only if set.
 
 The fstab line always contains ``noauto``; remove it to mount the stack
-at boot. ``STST_SOURCE`` is left out if it is the default
-``%stst/<name>``. A format for the kernel command line follows with the
-root stage.
+at boot. A format for the kernel command line follows with the root
+stage.
 
 Signal files
 ============

@@ -880,6 +880,29 @@ Platzhalter ``%stst/`` steht für das Store-Verzeichnis ``STST_STOREDIR``
 * Für den Root-Stapel und für Stapel, die ``/var/lib`` enthalten, gilt
   der Default nicht, weil der Store nicht im Stapel liegen darf.
 
+Defaults
+--------
+
+Alle Defaults stehen an einer Stelle, ``lib/stst/defaults.sh``: die
+globalen Einstellungen (``STST_RUN``, ``STST_STOREDIR``,
+``STST_RUNSIZE``) und je Option ihr Default und ihre Einordnung:
+
+persistent
+   Der Default schlägt sich in persistenten Daten nieder (Ort und Art des
+   Stores, Upper-Art, ``mode``, ``commit``, ``keep``, ``gc``,
+   ``validate``, ``ptr``, ``squashfs.comp``, ``squashfs.opts``,
+   ``signal.owner``, ``hookdir``). ``export-as`` schreibt diese Optionen
+   immer, auch ungesetzt, und den Store als absoluten Pfad. Ändert eine
+   spätere Version einen Default, arbeitet eine exportierte Installation
+   unverändert weiter.
+flüchtig
+   Der Default wirkt nur auf den laufenden Betrieb (``upper.path``,
+   ``lower``, ``upper.opts``, ``ovl.opts``, ``onerror``, ``progress``).
+   ``export-as`` schreibt diese Optionen nur, wenn sie gesetzt sind.
+
+Ein gemounteter Stapel behält über seinen Laufzeitdatensatz die
+Definition, mit der er gemountet wurde.
+
 Listenwerte
 -----------
 
@@ -1349,6 +1372,7 @@ Repository-Struktur
        doc/
            design.rst
        lib/stst/
+           defaults.sh           alle Defaults an einer Stelle
            core.sh               Transaktionen, Dispatcher, Meldungen, mountinfo
            stack.sh              Stapel aufbauen, abbauen, committen
            config.sh             fstab-, cmdline- und conf-Auswertung
