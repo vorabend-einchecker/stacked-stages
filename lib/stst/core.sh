@@ -76,11 +76,16 @@ coreMsgInit() {
 	command -v ebegin >/dev/null 2>&1 && return 0
 	for f in ${STST_FUNCTIONS:-} /usr/libexec/rc/sh/functions.sh \
 		/lib/rc/sh/functions.sh /lib/gentoo/functions.sh; do
-		if [ -r "$f" ]; then
+		[ -r "$f" ] || continue
+		# Try it in a subshell first: a library that fails to load must
+		# not take stst down with it.
+		# shellcheck disable=SC1090
+		if (. "$f" && command -v ebegin) >/dev/null 2>&1; then
 			# shellcheck disable=SC1090
 			. "$f"
-			command -v ebegin >/dev/null 2>&1 && return 0
+			return 0
 		fi
+		coreLog "cannot use $f, using plain messages"
 	done
 	coreMsgFallback
 }

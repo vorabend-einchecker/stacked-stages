@@ -7,7 +7,10 @@
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
-set -u
+# No "set -u": stst sources code that is not written for it, like the
+# OpenRC function library, conf.d files and hook functions. openrc-run
+# does not use it either. Our own code uses ${var:-} where a variable may
+# be unset.
 
 ststProg=${0##*/}
 
@@ -141,6 +144,13 @@ cliMain() {
 	*)
 		cliUsage >&2
 		coreDie "unknown command: '$cmd'"
+		;;
+	esac
+
+	case ${1:-} in
+	-h | --help)
+		cliUsage
+		return 0
 		;;
 	esac
 
