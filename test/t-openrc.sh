@@ -2,7 +2,7 @@
 # The variables are evaluated by the init script.
 # shellcheck disable=SC2034,SC2154
 #
-# OpenRC world: openrc/stst.initd without OpenRC. The test sources
+# Stacks managed by OpenRC: openrc/stst.initd without OpenRC. The test sources
 # rc.conf and conf.d like openrc-run does, sources the init script and
 # calls its functions. Needs root.
 #
@@ -65,12 +65,13 @@ orInfo() {
 echo A >"$orBase/target/file"
 assertStatus 0 "init" svcQuiet init
 assertEq 00001 "$(orInfo current)" "current after init"
-assertEq openrc "$(orInfo world)" "world"
+assertEq openrc "$(orInfo managed-by)" "managed by OpenRC"
+assertEq conf.d "$(orInfo defined-by)" "defined by conf.d"
 
 assertStatus 0 "start" svcQuiet start
 assertEq "overlay stst:svc@00001" "$(coreTopMount "$orBase/target")" "mounted by the service"
 case $(cat "$STST_RUN/svc/stack") in
-*world=openrc*upper.opts=size=16m*) ;;
+*managed-by=openrc*upper.opts=size=16m*) ;;
 *) testFail "runtime record of the service: $(cat "$STST_RUN/svc/stack")" ;;
 esac
 

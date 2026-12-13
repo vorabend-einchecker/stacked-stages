@@ -5,15 +5,21 @@
 # stst - stack definition
 #
 # A stack is defined by a source, a target and an option string, exactly
-# like any other file system (doc/design.rst, "Zwei Welten"):
+# like any other file system. It is managed by one of two managers
+# (doc/design.rst, "Zwei Verwaltungsarten"):
 #
-#   mount world    fstab line, kernel command line, "mount -t stst -o ..."
-#   OpenRC world   rc.conf and /etc/conf.d as delivered by openrc-run,
-#                  translated into the same option string
+#   managed by mount    defined by an fstab line, the kernel command line
+#                       or "mount -t stst -o ..."
+#   managed by OpenRC   defined by rc.conf and /etc/conf.d as delivered by
+#                       openrc-run, translated into the same option string
 #
-# configParse is the single parser for both worlds. It sets STST_SOURCE,
+# configParse is the single parser for both. It sets STST_SOURCE (the
+# resolved store path), STST_SOURCE_SPEC (the source as written),
 # STST_TARGET, STST_NAME, STST_OPTIONS (normalised option string) and one
 # STST_<KEY> per option; options that are not given are empty.
+#
+# The source is an absolute path or "%stst/<dir>", which stands for
+# <dir> in the store directory STST_STOREDIR (default /var/lib/stst).
 #
 # List values (upper.opts, squashfs.opts, ovl.opts) separate their
 # elements with "|"; each plugin converts the list for its tool.
@@ -23,7 +29,7 @@
 # Options of the option string, in canonical order.
 configOpts='name store upper upper.opts upper.path lower mode commit keep gc'
 configOpts="$configOpts validate onerror hookdir ptr squashfs.comp"
-configOpts="$configOpts squashfs.opts ovl.opts"
+configOpts="$configOpts squashfs.opts ovl.opts signal.owner"
 
 # Options that belong to mount(8) and are ignored by stst.
 configMountOpts='defaults auto noauto nofail _netdev user nouser users owner'
@@ -36,8 +42,9 @@ configLaterOpts='stages checkpoint fold.max clone'
 configInternal='STST_LIBDIR STST_FUNCTIONS STST_FAULT STST_CONFDIR STST_RCCONF'
 configInternal="$configInternal STST_FSTAB STST_MOUNTINFO STST_VERSION STST_SHELL"
 configInternal="$configInternal STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS"
-configInternal="$configInternal STST_FSTAB_OPTS STST_WORLD STST_HOOK STST_GEN"
-configInternal="$configInternal STST_RUNSIZE STST_RUN"
+configInternal="$configInternal STST_FSTAB_OPTS STST_MANAGED_BY STST_DEFINED_BY"
+configInternal="$configInternal STST_HOOK STST_GEN STST_RUNSIZE STST_RUN"
+configInternal="$configInternal STST_STOREDIR STST_SOURCE_SPEC"
 
 # configIsStackName <name>
 configIsStackName() {
@@ -87,8 +94,17 @@ configReset() {
 	for o in $configOpts; do
 		unset "$(configVarOf "$o")"
 	done
-	unset STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS STST_FSTAB_OPTS
-	unset STST_WORLD
+	unset STST_NAME STST_SOURCE STST_SOURCE_SPEC STST_TARGET STST_OPTIONS
+	unset STST_FSTAB_OPTS STST_MANAGED_BY STST_DEFINED_BY
+}
+
+# configResolveSource <source>: print the store path of a source.
+configResolveSource() {
+	case $1 in
+	%stst/?*) printf '%s/%s\n' "${STST_STOREDIR:-/var/lib/stst}" "${1#%stst/}" ;;
+	/*) printf '%s\n' "$1" ;;
+	*) return 1 ;;
+	esac
 }
 
 # configParse <source> <target> <options>
@@ -105,7 +121,11 @@ configParse() {
 		return 1
 		;;
 	esac
-	STST_SOURCE=$1
+	STST_SOURCE_SPEC=$1
+	STST_SOURCE=$(configResolveSource "$1") || {
+		eerror "Invalid source '$1': an absolute path or %stst/<dir> is required"
+		return 1
+	}
 	STST_TARGET=$2
 	seen=' '
 	while IFS= read -r o; do
@@ -164,7 +184,7 @@ EOT
 	return 0
 }
 
-# --- mount world --------------------------------------------------------
+# --- Managed by mount ---------------------------------------------------
 
 # configFstabFind <name|mount point>
 #
@@ -201,10 +221,11 @@ configFromFstab() {
 	set -- $line
 	configParse "$1" "$2" "$3" || return 1
 	STST_FSTAB_OPTS=$3
-	STST_WORLD=fstab
+	STST_MANAGED_BY=mount
+	STST_DEFINED_BY=fstab
 }
 
-# --- OpenRC world -------------------------------------------------------
+# --- Managed by OpenRC --------------------------------------------------
 
 # configSourceOpenrc <name>
 #
@@ -291,15 +312,16 @@ configFromEnv() {
 		case ,$fstabOpts, in
 		*,noauto,*) ;;
 		*)
-			eerror "Stack $name is mounted from fstab (mount world); add noauto there to run it as a service"
+			eerror "Stack $name is managed by mount through fstab; add noauto there to manage it by its service"
 			return 1
 			;;
 		esac
 	fi
-	if [ -z "$src" ] || [ -z "$tgt" ]; then
-		eerror "Stack $name: source and target are required (STST_SOURCE, STST_TARGET or an fstab line)"
+	if [ -z "$tgt" ]; then
+		eerror "Stack $name: a target is required (STST_TARGET or an fstab line)"
 		return 1
 	fi
+	[ -n "$src" ] || src=%stst/$name
 
 	opts=$fstabOpts
 	for o in $configOpts; do
@@ -328,7 +350,12 @@ configFromEnv() {
 		return 1
 	fi
 	STST_FSTAB_OPTS=$fstabOpts
-	STST_WORLD=openrc
+	STST_MANAGED_BY=openrc
+	if [ -n "$fstabOpts" ]; then
+		STST_DEFINED_BY='conf.d + fstab (noauto)'
+	else
+		STST_DEFINED_BY=conf.d
+	fi
 }
 
 # configList: names of all stacks from fstab and conf.d, one per line.

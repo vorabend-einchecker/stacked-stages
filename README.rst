@@ -60,17 +60,19 @@ Installation and use
    make install        # /sbin/stst, mount.stst, umount.stst, /usr/lib/stst,
                        # /etc/init.d/stst
 
-A stack lives in one of two worlds:
+A stack is managed either by mount or by OpenRC:
 
-Mount world
+Managed by mount
    An ``stst`` line in ``/etc/fstab`` (or ``mount -t stst -o ...``)::
 
-      /var/cache/sqfs/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown 0 0
+      %stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown 0 0
 
+   ``%stst/kernel-src`` is the store ``/var/lib/stst/kernel-src``.
    ``stst init kernel-src`` creates the first generation from
-   ``/usr/src``; afterwards ``mount /usr/src`` mounts the stack.
+   ``/usr/src``; afterwards ``mount /usr/src`` mounts the stack and
+   ``umount.stst /usr/src`` unmounts it.
 
-OpenRC world
+Managed by OpenRC
    A service per stack, configured in ``/etc/conf.d/stst.<name>``
    (see ``examples/conf.d/stst.kernel-src``)::
 
@@ -79,9 +81,9 @@ OpenRC world
       rc-service stst.kernel-src start
       rc-service stst.kernel-src describe  # commands with help texts
 
-``stst info|commit|discard|validate|gc <stack>`` work on stacks of both
-worlds. List values in options use ``|`` as separator, e.g.
-``upper.opts=size=2g|mode=0755``.
+``stst info|commit|discard|validate|gc <stack>`` work for both. See
+`doc/usage.rst <doc/usage.rst>`_ for the full guide with examples,
+signal files and options.
 
 Running the tests
 =================

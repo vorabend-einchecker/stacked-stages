@@ -190,7 +190,7 @@ Schichten
 
 ::
 
-   Mount-Welt                                     OpenRC-Aufsatz
+   verwaltet durch mount                          OpenRC-Aufsatz
    ----------                                     --------------
    Definition   fstab | Kernel-Kommandozeile     rc.conf, /etc/conf.d/stst[.<name>]
                 | mount -o                       oder noauto-Zeile der fstab
@@ -209,25 +209,30 @@ Schichten
                plain        persist                   onDegraded, preCheckpoint
                             delta
 
-* Die **Mount-Welt** ist die Basis. Ein Stapel ist dort durch Quelle,
+* Die **Verwaltung durch mount** ist die Basis. Ein Stapel ist dort durch Quelle,
   Ziel und einen **Optionsstring** vollständig beschrieben, wie jedes
   andere Dateisystem auch.
-* Der **OpenRC-Aufsatz** setzt auf der Mount-Welt auf. Er liest die
+* Der **OpenRC-Aufsatz** setzt auf der Verwaltung durch mount auf. Er liest die
   Konfiguration so, wie OpenRC sie liefert, übersetzt sie in denselben
   Optionsstring und ruft denselben Kern auf. Es gibt nur ein
   Definitionsformat und nur einen Parser; Verhalten und Implementierung
-  beider Welten bleiben dadurch konsistent.
+  beider Verwaltungsarten bleiben dadurch konsistent.
 * Der **Kern** kennt nur Fähigkeiten und Plugin-Funktionen, keine
   Dateisystemnamen.
 * **Plugins** implementieren je einen Vertrag; **Hooks** erweitern den
   Ablauf an festen Punkten (siehe `Hooks`_).
 
-Zwei Welten
------------
+Zwei Verwaltungsarten
+---------------------
 
-Ein Stapel lebt in **genau einer** Welt:
+Ein Stapel wird von **genau einem** Verwalter betrieben. ``stst info``
+zeigt ihn als ``managed-by`` an, die Herkunft der Definition als
+``defined-by`` (``fstab``, ``mount options``, ``conf.d`` oder
+``conf.d + fstab (noauto)``, später ``cmdline``). Der früher verwendete
+Begriff „Welt“ ist bei Gentoo und Alpine durch die Paketverwaltung
+belegt und entfällt.
 
-Mount-Welt
+Verwaltet durch mount (``managed-by mount``)
    Der Stapel steht in der ``fstab``, auf der Kernel-Kommandozeile
    (Root-Stapel) oder wird von Hand mit ``mount -t stst -o …``
    gemountet. Er wird von ``mount(8)`` bzw. ``localmount`` und
@@ -235,14 +240,14 @@ Mount-Welt
    Kernel-Kommandozeile behandelt stst nicht anders als jedes andere
    Dateisystem: Das System muss dafür sauber konfiguriert sein.
 
-OpenRC-Welt
+Verwaltet durch OpenRC (``managed-by openrc``)
    Der Stapel wird als Service ``stst.<name>`` gestartet. Seine
    Definition kommt aus ``rc.conf`` und ``/etc/conf.d`` oder aus einer
    ``noauto``-Zeile der ``fstab``, die der Service gezielt verarbeitet.
 
-Ein Stapel, der in beiden Welten definiert ist, ist ein Fehler.
+Ein Stapel, der für beide Verwalter definiert ist, ist ein Fehler.
 
-Berührungspunkte zwischen beiden Welten nach außen sind nur das
+Berührungspunkte zwischen beiden Verwaltungsarten nach außen sind nur das
 Kommando ``stst`` (für die erste Initialisierung und Operationen im
 Betrieb) und der Laufzeitdatensatz.
 
@@ -250,10 +255,12 @@ Laufzeitdatensatz
 -----------------
 
 Beim Mount schreibt stst die wirksame Definition des Stapels nach
-``/run/stst/<name>/stack``: Quelle, Ziel und vollständiger
-Optionsstring. Alle späteren Operationen auf dem gemounteten Stapel
+``/run/stst/<name>/stack``: ``managed-by``, ``defined-by``, die Quelle
+wie geschrieben (``source``) und aufgelöst (``store``), Ziel,
+vollständiger Optionsstring und, falls vorhanden, das rohe Optionsfeld
+der ``fstab``-Zeile. Alle späteren Operationen auf dem gemounteten Stapel
 (Commit, ``gc``, ``umount.stst``, Shutdown) verwenden genau diese
-Definition, unabhängig davon, aus welcher Welt sie stammt.
+Definition, unabhängig davon, wer den Stapel verwaltet.
 
 Der Datensatz ist nötig, weil die Konfiguration zur Laufzeit bereits
 geändert sein kann: Ein Admin kann in ``fstab`` oder conf.d schon den
@@ -765,7 +772,7 @@ fstab
 ::
 
    # <store>          <mountpoint>     <type>  <options>                                       <dump> <pass>
-   /store/usr-src     /usr/src         stst  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown           0 0
+   %stst/kernel-src   /usr/src         stst  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown           0 0
    /store/var-lib     /var/lib         stst  name=var-lib,store=writable,upper=tmpfs,commit=manual,keep=3       0 0
    /dev/mmcblk0p3     /opt/data        stst  name=data,store=plain,upper=none,mode=sealed                       0 0
    /store/etc-app     /etc/app         stst  name=app,stages=tmpfs:delta:squashfs,checkpoint=shutdown,fold.max=8   0 0
@@ -815,6 +822,9 @@ fstab
 | ``hookdir``    | Pfad                                       | ``/etc/stst/`` | Verzeichnis der Datei-Hooks (siehe `Hooks`_) |
 |                |                                            | ``hooks``      |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``signal.``    | Benutzername oder ``any``                  | ``root``       | Eigentümer, dessen Signaldateien zählen      |
+| ``owner``      |                                            |                | (siehe `Signaldateien`_)                     |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``clone``      | ``auto``, ``reflink``, ``hardlink``,       | ``auto``       | Klonverfahren für ``writable``               |
 |                | ``copy``                                   |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -835,6 +845,36 @@ fstab
 
 Kompressor-Defaults: Bei zwei Schichten immer ``xz``. Bei drei oder mehr
 Schichten ``zstd`` für Zwischenschichten und ``xz`` für die unterste.
+
+Quelle
+------
+
+Die Quelle ist ein absoluter Pfad oder ``%stst/<verzeichnis>``. Der
+Platzhalter ``%stst/`` steht für das Store-Verzeichnis ``STST_STOREDIR``
+(Default ``/var/lib/stst``); ``%stst/kernel-src`` ist also
+``/var/lib/stst/kernel-src``. Andere relative Quellen sind ein Fehler.
+
+* ``/var/lib`` statt ``/var/cache``: Nach FHS darf ``/var/cache``
+  gelöscht werden, ohne dass Daten verloren gehen. Die Generationen sind
+  aber die einzige Kopie, nach ``init --clear`` ist der Baum darunter
+  leer. Zustandsdaten einer Anwendung gehören nach ``/var/lib/<paket>``.
+* ``STST_STOREDIR`` ist wie ``STST_RUN`` eine globale Einstellung
+  (Umgebung, ``rc.conf``, ``/etc/conf.d/stst``). Wer für einen Stapel
+  einen anderen Ort will, schreibt einen absoluten Pfad.
+* Fehlt ``STST_SOURCE`` in conf.d, gilt ``%stst/<name>``.
+* ``%stst/`` ist der einzige Platzhalter. ``stst:///pfad`` und ähnliche
+  Schreibweisen wurden verworfen: Absolute Pfade versteht jeder, und der
+  Doppelpunkt ist durch NFS belegt.
+* Das Präfixzeichen schützt vor einer Eigenheit von util-linux ``mount``:
+  Es macht aus einer relativen Quelle einen absoluten Pfad, wenn es im
+  aktuellen Verzeichnis einen gleichnamigen Pfad gibt (geprüft mit
+  util-linux 2.39; busybox reicht die Quelle unverändert durch). Ein
+  Verzeichnis ``%stst`` legt praktisch niemand an.
+* Der Laufzeitdatensatz enthält beide Formen. Spätere Operationen
+  verwenden den beim Mount aufgelösten Pfad; eine Änderung von
+  ``STST_STOREDIR`` wirkt erst beim nächsten Mount.
+* Für den Root-Stapel und für Stapel, die ``/var/lib`` enthalten, gilt
+  der Default nicht, weil der Store nicht im Stapel liegen darf.
 
 Listenwerte
 -----------
@@ -857,8 +897,8 @@ und Leerzeichen sind durch die ``fstab`` belegt, ``:`` durch OverlayFS
 * Anführungszeichen mit Kommas werden nicht unterstützt; es gibt nur
   diesen einen Weg.
 
-conf.d (OpenRC-Welt)
---------------------
+conf.d (verwaltet durch OpenRC)
+-------------------------------
 
 Die Konfiguration eines Service-Stapels folgt OpenRC: ``openrc-run``
 liest ``/etc/rc.conf``, ``/etc/conf.d/stst`` und
@@ -882,7 +922,7 @@ frühere.
   conf.d die Zeile ergänzen darf oder sogar muss: Schlüssel der
   ``fstab``-Zeile gelten, conf.d füllt die übrigen. Dieser Fall wird
   ausdrücklich erkundet. Zeigen sich funktionale oder architektonische
-  Schwierigkeiten, wird auf „ein Stapel, eine Welt“ reduziert und das
+  Schwierigkeiten, wird auf „ein Stapel, ein Verwalter“ reduziert und das
   Zusammenführen später oder gar nicht umgesetzt.
 * Außerhalb von ``openrc-run`` (Tests, Aufruf des Init-Scripts ohne
   ``rc-service``) liest stst die drei Dateien selbst in derselben
@@ -893,8 +933,8 @@ frühere.
 * Ohne ``name=`` leitet sich der Name aus dem Mountpoint ab: ``/usr/src``
   wird ``usr-src``, ``/`` wird ``root``.
 * Allgemeine Vorgaben aus conf.d gelten **nicht** für Stapel der
-  Mount-Welt; für diese gelten nur die eingebauten Defaults. ``info``
-  zeigt an, aus welcher Welt ein Stapel stammt.
+  Verwaltung durch mount; für diese gelten nur die eingebauten Defaults.
+  ``info`` zeigt ``managed-by`` und ``defined-by`` an.
 
 Kernel-Kommandozeile (Root-Stapel)
 ----------------------------------
@@ -927,7 +967,7 @@ Datei-Hooks
    Nummerierung steuern (``00-…`` früh, ``99-…`` spät). So können andere
    Pakete einfach eigene Beiträge mitbringen.
 Funktions-Hooks
-   Shell-Funktion gleichen Namens in conf.d (nur OpenRC-Welt). Sie laufen
+   Shell-Funktion gleichen Namens in conf.d (nur bei Verwaltung durch OpenRC). Sie laufen
    **nach** den Datei-Hooks; der Admin hat damit das letzte Wort.
 
 +---------------------+------------------------------------------+----------------------------------------------------+
@@ -975,20 +1015,37 @@ Regeln:
 Signaldateien
 -------------
 
-``/run/stst/<name>/nocommit``
-   Unterdrückt den nächsten automatischen Commit (flüchtig, wird dabei
-   verbraucht).
+Signaldateien liegen in der **Wurzel des Stapels**, also dort, wo der
+Admin arbeitet (z. B. ``/usr/src/.stst-commit-once``). Sie werden beim
+Aushängen ausgewertet, also beim Shutdown oder mit ``umount.stst``:
 
-``<store>/nocommit``
-   Unterdrückt automatische Commits dauerhaft.
+``.stst-commit-once``
+   Commit beim nächsten Aushängen, auch bei ``commit=manual``. Wird vor
+   dem Bau entfernt und gelangt nie in eine Generation, auch nicht bei
+   einem manuellen Commit.
+``.stst-commit-always``
+   Commit bei jedem Aushängen. Wird mitcommittet und gilt damit, solange
+   sie in der Generation steckt; entfernt wird sie durch Löschen plus
+   Commit.
+``.stst-nocommit-once``
+   Kein Commit beim nächsten Aushängen, auch bei ``commit=shutdown``.
+``.stst-nocommit-always``
+   Kein Commit beim Aushängen, solange sie in der Generation steckt.
 
-``<store>/commit-requested``
-   Fordert beim nächsten Shutdown einen Commit an, auch bei
-   ``commit=manual``. Wird nach erfolgreichem Commit entfernt.
+Regeln:
 
-``commit-requested`` hat Vorrang vor beiden ``nocommit``: Verlorene
-Daten wiegen schwerer als eine ungewollte Generation. Ein flüchtiges
-``nocommit`` wird dabei ebenfalls verbraucht.
+* Ein Commit-Wunsch hat Vorrang vor einem Nocommit-Wunsch: Verlorene
+  Daten wiegen schwerer als eine ungewollte Generation.
+* Ohne andere Änderungen entsteht auch auf ein Commit-Signal hin keine
+  neue Generation.
+* Es zählen nur Dateien, die dem Eigentümer aus ``signal.owner`` gehören
+  (Default ``root``; ``any`` erlaubt alle). Begründung: Beim flüchtigen
+  Upper sind Änderungen eines Benutzers bis zum nächsten Boot harmlos;
+  erst ein Commit macht sie dauerhaft und erzeugt Schreiblast. Gruppen
+  werden erst unterstützt, wenn jemand danach fragt. Fremde
+  Signaldateien werden mit einer Warnung ignoriert.
+* Die früheren Signaldateien unter ``/run`` und im Store entfallen. Ein
+  Stapel, der nie committet werden soll, verwendet ``commit=manual``.
 
 
 Mountpunkte und Notbetrieb
@@ -1023,6 +1080,26 @@ gemountete Generation nicht ``current`` ist. Nach dem Commit wird der
 Stapel auf der neuen Generation neu aufgebaut; der flüchtige Upper ist
 damit verworfen.
 
+Auch das Aushängen ist wiederholbar und meldet jede Stufe::
+
+   * Unmounting kernel-src staged stack at /usr/src
+     * Checking /usr/src for users ...                  [ ok ]
+     * Building generation 00003 ...                    [ ok ]
+     ...
+     * Unmounting overlay at /usr/src ...               [ ok ]
+     * Discarding upper tmpfs at /run/stst/kernel-src/rw ...  [ ok ]
+     * Unmounting generation 00003 at /usr/src ...      [ ok ]
+
+Den Stapel erkennt ``umount.stst`` nur an gesicherten Daten: an der
+Quelle des Overlays, am Laufzeitdatensatz (Ziel) und am Backing-File des
+Loop-Devices. Eine Generation, deren Backing-File nicht im Store liegt,
+bleibt gemountet. Nach einem bloßen ``umount`` (das nur das Overlay
+aushängt) räumt ``umount.stst`` den Rest auf. Ist das Overlay weg, der
+Upper aber nicht leer, verweigert es: Ein Commit ist ohne gemergte Sicht
+unmöglich, und Änderungen werden nie stillschweigend verworfen. Auswege
+sind ein erneuter Mount (der das Overlay auf den vorhandenen Upper setzt)
+oder ausdrücklich ``stst discard``.
+
 Außerhalb von ``openrc-run`` bindet das CLI die Funktionsbibliothek von
 OpenRC ein, sofern vorhanden, sonst eine schlichte Ersatzausgabe.
 
@@ -1030,10 +1107,10 @@ OpenRC ein, sofern vorhanden, sonst eine schlichte Ersatzausgabe.
 Frontends
 =========
 
-Kommando ``stst`` (Mount-Welt)
-------------------------------
+Kommando ``stst``
+-----------------
 
-Das Bedienwerkzeug der Mount-Welt; dasselbe Multicall-Script wie
+Das Bedienwerkzeug für Stapel beider Verwaltungsarten; dasselbe Multicall-Script wie
 ``mount.stst``. Ein Stapel wird über seinen Namen oder Mountpoint
 angesprochen. Für einen gemounteten Stapel gilt der Laufzeitdatensatz,
 sonst die ``fstab`` bzw. die Kernel-Kommandozeile oder eine explizite
@@ -1050,7 +1127,7 @@ Definition wie bei ``mount``
 +-------------------------------+------------------------------------------------------+-------------------------------+
 | ``discard <stapel>``          | Änderungen verwerfen (Neuaufbau ohne Commit)         | ``revert``                    |
 +-------------------------------+------------------------------------------------------+-------------------------------+
-| ``info <stapel>``             | Welt, Mount-Zustand, Zeiger, Generationen,           | ``hasChanges``, ``show``      |
+| ``info <stapel>``             | Verwalter, Definition, Mount-Zustand, Zeiger,        | ``hasChanges``, ``show``      |
 |                               | Änderungen                                           |                               |
 +-------------------------------+------------------------------------------------------+-------------------------------+
 | ``validate <stapel>``         | ``valid`` auf ``current`` setzen                     | –                             |
@@ -1087,7 +1164,7 @@ OpenRC-Services
 
 ``stst.<name>`` (Multiplex)
    ``start`` und ``stop`` für Service-Stapel; das Init-Script ist das
-   Bedienwerkzeug der OpenRC-Welt. Zusatzkommandos, jeweils mit
+   Bedienwerkzeug bei Verwaltung durch OpenRC. Zusatzkommandos, jeweils mit
    Hilfetext über ``description_<kommando>``:
 
    ``init``, ``init_clear``
@@ -1104,7 +1181,7 @@ OpenRC-Services
 ``stst-shutdown``
    Shutdown-Runlevel, nach ``killprocs``, vor ``mount-ro``. Kümmert sich
    um alle noch gemounteten Stapel mit Kennzeichen ``stst:<name>@<gen>``,
-   aus beiden Welten, anhand ihres Laufzeitdatensatzes: Commit gemäß
+   beider Verwaltungsarten, anhand ihres Laufzeitdatensatzes: Commit gemäß
    ``commit=`` und Signaldateien, danach Aushängen. Insbesondere ``/``.
 
 ``stst-validate``
@@ -1113,7 +1190,7 @@ OpenRC-Services
 
 ``stst-init``
    ``init=``-Wrapper für den Root-Stapel (siehe unten); gehört zur
-   Mount-Welt.
+   Verwaltung durch mount.
 
 
 Root-Stapel und Bootkette
@@ -1335,9 +1412,9 @@ Fundament
 
 * ``core.sh``, Dispatcher; zunächst Konfiguration aus ``fstab`` und
   ``/etc/conf.d/stst[.<name>]`` mit Herkunftsprüfung.
-* Umbau auf die zwei Welten (siehe `Zwei Welten`_): Optionsstring als
+* Umbau auf zwei Verwaltungsarten (siehe `Zwei Verwaltungsarten`_): Optionsstring als
   einziges Definitionsformat, Listenwerte mit ``|``, Laufzeitdatensatz,
-  conf.d nach OpenRC, Init-Script als Bedienwerkzeug der OpenRC-Welt mit
+  conf.d nach OpenRC, Init-Script als Bedienwerkzeug bei Verwaltung durch OpenRC mit
   Zusatzkommandos, ``mount.stst`` und ``umount.stst``, Kommando ``info``.
 * Store ``squashfs`` mit Generationen, Zeiger ``symlink``, Upper
   ``tmpfs`` und ``none``.
@@ -1399,7 +1476,8 @@ Migration
 
 Vorhandene SquashFS-Images der bisherigen Scripte lassen sich ohne neues
 Packen als Generation 1 übernehmen. Beispiel ``squash_kernel`` mit
-``SQFS_DIRNAME=/var/cache/sqfs``:
+``SQFS_DIRNAME=/var/cache/sqfs``; der neue Store liegt am Default-Ort
+``/var/lib/stst/kernel-src`` (``%stst/kernel-src``):
 
 #. Alten Service stoppen; dabei wird ein letztes Mal committet::
 
@@ -1410,9 +1488,9 @@ Packen als Generation 1 übernehmen. Beispiel ``squash_kernel`` mit
    Hardlink auf ``kernel-src.current.sqfs``; übernommen wird der Inhalt,
    der zuletzt gemountet war::
 
-      mkdir -p /var/cache/sqfs/kernel-src/gen
-      mv /var/cache/sqfs/kernel-src.sqfs /var/cache/sqfs/kernel-src/gen/00001.sqfs
-      cd /var/cache/sqfs/kernel-src
+      mkdir -p /var/lib/stst/kernel-src/gen
+      mv /var/cache/sqfs/kernel-src.sqfs /var/lib/stst/kernel-src/gen/00001.sqfs
+      cd /var/lib/stst/kernel-src
       ln -s gen/00001.sqfs current
       ln -s gen/00001.sqfs valid
       sync
@@ -1421,6 +1499,7 @@ Packen als Generation 1 übernehmen. Beispiel ``squash_kernel`` mit
 
       unsquashfs -s gen/00001.sqfs
       rm -f /var/cache/sqfs/kernel-src.current.sqfs /var/cache/sqfs/kernel-src.old.sqfs
+      rmdir /var/cache/sqfs 2>/dev/null   # falls leer
 
 #. Konfiguration nach dem Muster ``examples/conf.d/stst.kernel-src``,
    Service einrichten und starten::
@@ -1428,7 +1507,11 @@ Packen als Generation 1 übernehmen. Beispiel ``squash_kernel`` mit
       ln -s stst /etc/init.d/stst.kernel-src
       rc-update add stst.kernel-src boot
       rc-service stst.kernel-src start
-      stst status kernel-src
+      stst info kernel-src
+
+   Wer den alten Ort behalten will, setzt ``STST_SOURCE`` auf einen
+   absoluten Pfad (z. B. ``/var/cache/sqfs/kernel-src``) oder
+   ``STST_STOREDIR=/var/cache/sqfs``.
 
 Ohne vorhandenes Image erzeugt ``stst init <stapel>`` die erste
 Generation aus dem Baum am Mountpoint. Anders als ``squash_kernel`` leert
@@ -1454,7 +1537,7 @@ Offene Punkte und zu verifizierende Annahmen
   und nimmt ihn in die neue Wurzel mit? Übernimmt OpenRC einen beim
   Start bereits gemounteten ``/run`` unverändert (Alpine, Gentoo)?
 * Service-Stapel mit ``noauto``-Zeile plus conf.d: wird erkundet (siehe
-  `conf.d (OpenRC-Welt)`_).
+  `conf.d (verwaltet durch OpenRC)`_).
 * Validierung: Plugin, Hintergrundlauf, manuelle Bestätigung, Prüfung
   über ``unsquashfs -s`` hinaus.
 * ``hardlink``-Klone im direkten ``maint``-Modus: zulassen mit Warnung,

@@ -44,6 +44,19 @@ assertStatus 1 "option of a later stage" cfgQuiet configParse /s /x 'stages=tmpf
 assertStatus 1 "invalid name" cfgQuiet configParse /s /x 'name=Upper'
 assertStatus 1 "escaped source" cfgQuiet configParse '/s\040x' /x 'store=squashfs'
 
+# Source: absolute path or %stst/<dir> below STST_STOREDIR.
+configParse '%stst/ks' /x 'store=squashfs'
+assertEq /var/lib/stst/ks "$STST_SOURCE" "%stst/ resolved with the default"
+assertEq '%stst/ks' "$STST_SOURCE_SPEC" "source as written"
+STST_STOREDIR=/srv/stst
+configParse '%stst/ks' /x 'store=squashfs'
+assertEq /srv/stst/ks "$STST_SOURCE" "%stst/ resolved with STST_STOREDIR"
+unset STST_STOREDIR
+assertStatus 1 "relative source" cfgQuiet configParse stst/ks /x 'store=squashfs'
+assertStatus 1 "empty %stst/" cfgQuiet configParse '%stst/' /x 'store=squashfs'
+configParse /s /x 'store=squashfs,signal.owner=any'
+assertEq any "$STST_SIGNAL_OWNER" "signal.owner"
+
 # configParse resets earlier values.
 configParse /s /x 'store=squashfs,keep=3'
 configParse /s /x 'store=squashfs'
@@ -66,7 +79,8 @@ EOT
 configFromFstab kernel-src >/dev/null 2>&1 || testFail "fstab by name"
 assertEq /usr/src "$STST_TARGET" "target from fstab"
 assertEq shutdown "$STST_COMMIT" "commit from fstab"
-assertEq fstab "$STST_WORLD" "world fstab"
+assertEq mount "$STST_MANAGED_BY" "managed by mount"
+assertEq fstab "$STST_DEFINED_BY" "defined by fstab"
 assertEq "name=kernel-src,store=squashfs,commit=shutdown" "$STST_FSTAB_OPTS" "raw fstab options"
 
 configFromFstab /var/lib/foo >/dev/null 2>&1 || testFail "fstab by mount point"
@@ -113,15 +127,21 @@ cfgShow() {
 }
 
 assertStatus 0 "service stack from conf.d" cfgQuiet cfgEnv data configFromEnv data
-cfgOut=$(cfgEnv data cfgShow data STST_OPTIONS STST_WORLD)
+cfgOut=$(cfgEnv data cfgShow data STST_OPTIONS STST_MANAGED_BY)
 assertEq "name=data,store=squashfs,upper.opts=size=2g|mode=0700,commit=shutdown,keep=5/openrc/" \
 	"$cfgOut" "rc.conf < conf.d/stst < specific key"
 
-# Missing source or target.
+# Without STST_SOURCE the source is %stst/<name>; a target is required.
+cat >"$STST_CONFDIR/stst.half" <<'EOT'
+STST_TARGET=/opt/half
+STST_STORE=squashfs
+EOT
+cfgOut=$(cfgEnv half cfgShow half STST_SOURCE_SPEC STST_SOURCE STST_DEFINED_BY)
+assertEq "%stst/half//var/lib/stst/half/conf.d/" "$cfgOut" "default source"
 cat >"$STST_CONFDIR/stst.half" <<'EOT'
 STST_STORE=squashfs
 EOT
-assertStatus 1 "service stack without source" cfgQuiet cfgEnv half configFromEnv half
+assertStatus 1 "service stack without target" cfgQuiet cfgEnv half configFromEnv half
 
 # Commas are not allowed in environment values.
 cat >"$STST_CONFDIR/stst.comma" <<'EOT'
@@ -151,8 +171,8 @@ cat >"$STST_CONFDIR/stst.svc" <<'EOT'
 STST_STORE=erofs
 STST_KEEP=2
 EOT
-cfgOut=$(cfgEnv svc cfgShow svc STST_SOURCE STST_TARGET STST_STORE STST_KEEP)
-assertEq "/store/sv//opt/svc/squashfs/2/" "$cfgOut" "noauto line completed by conf.d"
+cfgOut=$(cfgEnv svc cfgShow svc STST_SOURCE STST_TARGET STST_STORE STST_KEEP STST_DEFINED_BY)
+assertEq "/store/sv//opt/svc/squashfs/2/conf.d + fstab (noauto)/" "$cfgOut" "noauto line completed by conf.d"
 
 # A stack mounted from fstab without noauto is not a service stack.
 printf 'STST_KEEP=2\n' >"$STST_CONFDIR/stst.kernel-src"

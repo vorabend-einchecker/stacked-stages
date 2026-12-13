@@ -3,7 +3,7 @@
 # The variables are evaluated by openrc-run.
 # shellcheck disable=SC2034,SC2119
 #
-# stst - Stacked Stages, multiplexed service for one stack (OpenRC world)
+# stst - Stacked Stages, multiplexed service for one stack managed by OpenRC
 #
 # Install as /etc/init.d/stst, with one symlink per stack:
 #
@@ -13,8 +13,8 @@
 # The definition comes from the environment as openrc-run delivers it
 # (/etc/rc.conf, /etc/conf.d/stst, /etc/conf.d/stst.<name>), optionally
 # completed by a noauto line of the stack in fstab. It is translated into
-# the option string of the mount world and handed to the same core (see
-# doc/design.rst, "Zwei Welten").
+# the same option string as for stacks managed by mount and handed to the
+# same core (see doc/design.rst, "Zwei Verwaltungsarten").
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -28,7 +28,7 @@ description_commit_force="Like commit, but also without changes"
 description_discard="Discard all changes and remount the current generation"
 description_init="Create the first generation from the existing tree at the mount point; the tree is kept"
 description_init_clear="Like init, then empty the tree below the mount point"
-description_info="Show world, definition, mount state, pointers, generations and changes"
+description_info="Show manager, definition, mount state, pointers, generations and changes"
 description_validate="Set the valid pointer to the current generation, then clean up according to gc="
 description_gc="Remove old generations and leftovers"
 
