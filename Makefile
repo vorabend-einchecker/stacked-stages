@@ -25,9 +25,14 @@ install:
 	chmod 0755 $(DESTDIR)$(SBINDIR)/stst
 	ln -sf stst $(DESTDIR)$(SBINDIR)/mount.stst
 	ln -sf stst $(DESTDIR)$(SBINDIR)/umount.stst
+	ln -sf stst $(DESTDIR)$(SBINDIR)/stst-init
+	install -d -m 0755 $(DESTDIR)/.stst-mnt
 	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
 		openrc/stst.initd >$(DESTDIR)$(INITDIR)/stst
 	chmod 0755 $(DESTDIR)$(INITDIR)/stst
+	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
+		openrc/stst-shutdown.initd >$(DESTDIR)$(INITDIR)/stst-shutdown
+	chmod 0755 $(DESTDIR)$(INITDIR)/stst-shutdown
 
 test:
 	sh test/run.sh

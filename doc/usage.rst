@@ -47,9 +47,10 @@ Installation
 
    make install
 
-This installs ``/sbin/stst`` with the helpers ``mount.stst`` and
-``umount.stst``, the library in ``/usr/lib/stst`` and the init script
-``/etc/init.d/stst``. stst needs the kernel modules ``loop``,
+This installs ``/sbin/stst`` with the helpers ``mount.stst``,
+``umount.stst`` and ``stst-init``, the library in ``/usr/lib/stst``, the
+init scripts ``/etc/init.d/stst`` and ``/etc/init.d/stst-shutdown``, and
+the empty directory ``/.stst-mnt`` for the root stack. stst needs the kernel modules ``loop``,
 ``squashfs`` and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
 (package ``squashfs-tools``) and ``fuser``.
 
@@ -149,6 +150,17 @@ Whether a commit happens depends on ``commit=`` (``shutdown`` commits,
    overlay: mount the stack again (the overlay comes back on top of the
    existing upper) and unmount it with ``umount.stst``, or discard the
    changes explicitly with ``stst discard kernel-src``.
+
+At shutdown, ``localmount`` would unmount the stacks like plain file
+systems, without commit. The service ``stst-shutdown`` unmounts them the
+stst way before, innermost first::
+
+   rc-update add stst-shutdown boot
+
+It handles stacks managed by mount only; a stack managed by OpenRC is
+unmounted by its own service, the root stack is left to ``mount-ro``. If a
+stack is still in use at that point (a login, for example), the commit is
+refused and reported.
 
 
 Stacks managed by OpenRC
@@ -277,8 +289,51 @@ and you can try new defaults separately. Defaults of the tools and the
 kernel (mksquashfs block size, tmpfs size) are not covered.
 
 The fstab line always contains ``noauto``; remove it to mount the stack
-at boot. A format for the kernel command line follows with the root
-stage.
+at boot. ``export-as kernel-cmdline`` is for the root stack only (see
+`The root stack`_).
+
+The root stack
+==============
+
+``stst-init`` makes ``/`` an overlay over the root file system: the root
+file system stays read-only, all changes go to a tmpfs and are gone at
+the next boot. It runs as the first process, after the kernel (or the
+initramfs) has mounted the root file system, and then starts the real
+init. Kernel command line, e.g. in ``cmdline.txt`` on a Raspberry Pi::
+
+   ... init=/sbin/stst-init stst.root=store=plain,upper.opts=size=25%
+
+``stst export-as kernel-cmdline -o store=plain / /`` prints these two
+parameters with all defaults. Parameters:
+
+``stst.root=<options>``
+   Options of the root stack, like for mount. This stage supports
+   ``store=plain`` (the root file system as it is) with ``upper=tmpfs``;
+   there is no commit, ``stst commit`` refuses.
+``stst.init=<path>``
+   The init to start (default ``/sbin/init``); ``originit=`` is an alias.
+   Arguments of ``stst-init`` are passed on.
+``stst.onerror=init|shell|panic``
+   What happens if the stack cannot be assembled. ``init`` (default)
+   rolls back and boots the root file system as the kernel mounted it,
+   so the device stays reachable; the reason is on the console and in
+   ``dmesg`` (``stst-init:``). ``shell`` starts ``/bin/sh``, ``panic``
+   ends ``stst-init``.
+``stst=off``, ``stst.mode=maint``
+   stst stays inactive: the real init starts on the root file system
+   exactly as the kernel command line (``ro``/``rw``) says. Use this for
+   maintenance, e.g. to install updates. ``overlay=disable`` is an alias
+   for ``stst=off``.
+
+With an active stack, the root file system itself is always mounted
+read-only, also with ``rw`` on the kernel command line. It is visible at
+``/.stst-mnt/lower``, the changes at ``/.stst-mnt/rw/upper``.
+``stst-init`` needs ``/sbin/stst``, ``/usr/lib/stst`` and a shell on the
+root file system; a separate ``/usr`` must be mounted before, e.g. by the
+initramfs. ``/.stst-mnt`` must exist (``make install`` creates it).
+
+The real init sees a mounted ``/run``: ``stst-init`` creates it as tmpfs
+for its runtime record. OpenRC accepts that.
 
 Signal files
 ============
@@ -316,7 +371,8 @@ Options
 | ``name``           | name of the stack; default derived from the mount    |
 |                    | point (``/usr/src`` becomes ``usr-src``)             |
 +--------------------+------------------------------------------------------+
-| ``store``          | store plugin, currently ``squashfs``                 |
+| ``store``          | store plugin: ``squashfs``, or ``plain`` for the     |
+|                    | root stack                                           |
 +--------------------+------------------------------------------------------+
 | ``upper``          | ``tmpfs`` (default) or ``none`` (read-only stack)    |
 +--------------------+------------------------------------------------------+

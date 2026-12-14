@@ -105,4 +105,34 @@ orSvcName=stst
 assertStatus 1 "service without stack name" svcQuiet start
 unset orSvcName
 
+# stst-shutdown: stacks managed by mount, innermost first; stacks managed
+# by OpenRC are left to their service.
+assertStatus 0 "start for shutdown test" svcQuiet start
+mkdir -p "$orBase/mtarget"
+echo M >"$orBase/mtarget/file"
+(
+	configParse "$orBase/mstore" "$orBase/mtarget" \
+		"name=mst,store=squashfs,commit=shutdown,squashfs.opts=-force-uid|root|-force-gid|root" &&
+		stackSetup && stackInit && stackMount
+) >/dev/null 2>&1 || testFail "mount-managed stack for the shutdown test"
+echo N >"$orBase/mtarget/file"
+
+# shutdown <RC_GOINGDOWN>
+shutdown() {
+	(
+		RC_SVCNAME=stst-shutdown
+		RC_GOINGDOWN=$1
+		# shellcheck source=../openrc/stst-shutdown.initd
+		. "$TEST_TOPDIR/openrc/stst-shutdown.initd"
+		stop
+	)
+}
+assertStatus 0 "stst-shutdown without going down" shutdown NO
+stackFindMounted mst >/dev/null || testFail "stst-shutdown unmounted without going down"
+assertStatus 0 "stst-shutdown" shutdown YES
+stackFindMounted mst >/dev/null && testFail "stst-shutdown left the stack mounted"
+stackFindMounted svc >/dev/null || testFail "stst-shutdown unmounted a stack managed by OpenRC"
+assertEq gen/00002.sqfs "$(readlink "$orBase/mstore/current")" "stst-shutdown committed"
+assertStatus 0 "stop after shutdown test" svcQuiet stop
+
 testDone

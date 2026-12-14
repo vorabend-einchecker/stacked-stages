@@ -16,10 +16,10 @@ jobs:
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck devscripts
       - name: shellcheck
-        run: shellcheck sbin/stst openrc/stst.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
+        run: shellcheck sbin/stst openrc/stst.initd openrc/stst-shutdown.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
       # Without -p: Debian policy mode, allows "local" (project decision).
       - name: checkbashisms
-        run: checkbashisms -f sbin/stst openrc/stst.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
+        run: checkbashisms -f sbin/stst openrc/stst.initd openrc/stst-shutdown.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
 
   test:
     runs-on: ubuntu-latest
