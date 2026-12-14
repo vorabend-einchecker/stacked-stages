@@ -856,7 +856,7 @@ fstab
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``fold.max``   | Anzahl                                     | ``8``          | Fold wird fällig ab dieser Anzahl Deltas     |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``delta.format``| ``squashfs``, später ``dir``              | ``squashfs``   | Format der Deltas; zuerst nur ``squashfs``   |
+| delta.format   | ``squashfs``, später ``dir``               | ``squashfs``   | Format der Deltas; zuerst nur ``squashfs``   |
 |                |                                            |                | (Root-Stapel)                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 
@@ -1490,6 +1490,16 @@ Fold (in ``stst-init``)
    nächsten Boot zu einem neuen Fold desselben Deltas von vorn; danach
    ist der Stand derselbe, als wäre nichts passiert.
 
+   Umsetzung (``lib/stst/delta.sh``): Die Einträge laufen von oben nach
+   unten, danach die Metadaten der Verzeichnisse von unten nach oben
+   (sonst verändern die Umbenennungen ihre Zeiten), zuletzt alle Xattrs
+   in einem Zug per ``getfattr``/``setfattr --restore`` ohne
+   ``trusted.overlay.*``. Kein ``cp -a``: busybox übernimmt keine Xattrs,
+   GNU ``cp`` würde ``trusted.overlay.*`` mitnehmen. Harte Links innerhalb
+   eines Deltas bleiben harte Links. Namen mit Zeilenumbruch werden nicht
+   unterstützt. Benötigt ``mksquashfs``, ``getfattr`` und ``setfattr``
+   (Paket ``attr``), ``loop`` und ``squashfs``.
+
    ``redirect_dir=off,metacopy=off`` sind für den Root-Stapel Pflicht:
    Nur dann enthält der Upper vollständige Dateien, und der Fold muss
    keine Verweise auflösen.
@@ -1711,7 +1721,8 @@ Repository-Struktur
            upper/persist.sh
            ptr/symlink.sh
            ptr/file.sh
-           delta.sh              Zwischenschichten: Checkpoint, Fold
+           delta.sh              Deltas: Checkpoint (SquashFS), Fold an Ort und Stelle
+           root.sh               stst-init, Fold beim Boot, Checkpoint des Root-Stapels
        boot/
            initramfs-tools/      init-bottom-Hook
            dracut/               pre-pivot-Modul
@@ -1821,11 +1832,21 @@ Nacharbeiten aus den Tests am RPi:
 Root-Commit
 -----------
 
-* Checkpoint beim Shutdown (``stst-checkpoint``), Deltas als SquashFS
-  (``delta.format=squashfs``).
+Umgesetzt:
+
+* Checkpoint beim Shutdown (``stst-checkpoint``), Deltas als SquashFS.
+  Option ``delta.format`` mit bisher nur dem Wert ``squashfs``.
 * Fold in ``stst-init`` vor dem Overlay, auch bei ``stst.mode=maint``.
 * Stapeln verbliebener Deltas nach einem gescheiterten Fold.
-* Schutz von ``/.stst-mnt`` vor ``localmount``.
+* Schutz von ``/.stst-mnt`` vor ``localmount``: dokumentierte
+  Einstellung ``no_umounts`` in ``/etc/conf.d/localmount``; fehlt sie,
+  bricht der Checkpoint mit einem Hinweis darauf ab. Automatisch geht es
+  nicht: OpenRC filtert die Umgebung, ``RC_NO_UMOUNTS`` aus
+  ``stst-init`` käme bei ``localmount`` nicht an, und bei aktivem Stapel
+  sind Änderungen an ``/etc/conf.d`` flüchtig.
+* Tests: Fold-Semantik gegen die Sicht von OverlayFS (``t-delta``),
+  Zyklen aus Checkpoint und Fold über mehrere Boots einer Fake-Wurzel
+  mit Absturz und gescheitertem Fold (``t-root``).
 
 Generationen für beschreibbare Stores
 -------------------------------------
@@ -1923,9 +1944,12 @@ Offene Punkte und zu verifizierende Annahmen
   ``fsck.f2fs``, Kennzeichen „needs fsck“, und warum der ``fsck``-Dienst
   von OpenRC bei aktivem Root-Stapel nicht scheitert (das Root-Gerät
   hängt dann unter ``/.stst-mnt/lower``, nicht unter ``/``).
-* Übernimmt ``mksquashfs`` Whiteouts (Character Device 0/0) und
-  ``trusted.overlay.opaque`` unverändert? Wertet OverlayFS beides aus
-  einer SquashFS-Schicht korrekt aus?
+* Geklärt (mksquashfs 4.6.1, Kernel 6.18): ``mksquashfs`` übernimmt
+  Whiteouts, ``trusted.overlay.opaque`` und ``security.capability``
+  unverändert, OverlayFS wertet Whiteouts und Opaque-Kennzeichen aus
+  einer SquashFS-Schicht korrekt aus. Weitere ``trusted.overlay.*``
+  (``origin``, ``impure``, ``uuid``) stören als untere Schicht nicht und
+  werden beim Fold nicht übernommen.
 * Geklärt am RPi: ``localmount`` hängt beim Herunterfahren
   ``/.stst-mnt/lower`` und ``/.stst-mnt/rw`` ohne ``EBUSY`` aus, also ohne
   ``fuser -k``. Für den Checkpoint muss ``/.stst-mnt`` trotzdem über

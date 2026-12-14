@@ -57,7 +57,9 @@ Requirements
 * A separate ``/usr`` must be mounted before ``stst-init`` runs, e.g. by
   the initramfs.
 * The kernel module ``overlay``, built in or loadable from the root file
-  system.
+  system; for committing the root also ``loop`` and ``squashfs``.
+* For committing the root: ``mksquashfs`` (``squashfs-tools``) and
+  ``getfattr``/``setfattr`` (``attr``) on the root file system.
 * An initramfs, if there is one, must pass ``init=`` on. Alpine
   ``mkinitfs`` does (checked on a Raspberry Pi with the root on LVM).
 
@@ -97,14 +99,14 @@ Modes
 =====
 
 Active (``stst.root=`` given)
-   The overlay is assembled as described above. Changes are lost at the
-   next boot, unless they are committed (planned, see `Committing the
-   root`_).
+   Pending checkpoints are folded, then the overlay is assembled as
+   described above. Changes are lost at the next boot, unless they are
+   committed (see `Committing the root`_).
 
 ``stst.mode=maint``
    The recommended way to change the root file system: updates, package
    installation, configuration. ``stst-init`` first finishes everything
-   pending (planned: folding checkpoints), then starts the real init
+   pending (it folds the checkpoints), then starts the real init
    directly on the root file system, read-write or read-only as the
    kernel command line says (``rw`` is what you usually want here).
 
@@ -120,9 +122,10 @@ Without ``stst.root=``
 .. important::
 
    With an active root stack, every change to the root file system is
-   lost at the next boot, configuration included. Even ``rc-update``
-   only creates a symlink in ``/etc/runlevels``, which lives in the
-   tmpfs. Set the system up in ``stst.mode=maint``.
+   lost at the next boot, configuration included, unless it is
+   committed. Even ``rc-update`` only creates a symlink in
+   ``/etc/runlevels``, which lives in the tmpfs. Set the system up in
+   ``stst.mode=maint``.
 
 fstab
 =====
@@ -184,20 +187,25 @@ Reserved names
 ==============
 
 All names ``/.stst-*`` in the root directory belong to stst. They are
-never part of a checkpoint and never folded. Currently:
+never part of a checkpoint and never folded:
 
 ``/.stst-mnt``
-   assembly area and diagnostic view (``lower``, ``rw``)
+   assembly area and diagnostic view (``lower``, ``rw``, and the
+   pending checkpoints after a failed fold)
+``/.stst-delta.<seq>``
+   checkpoint waiting for the fold
+``/.stst-delta.<seq>.part``
+   checkpoint being written; removed at the next boot
+``/.stst-tmp``
+   working directory of the fold
 
-Planned: ``/.stst-delta.<seq>``, ``/.stst-delta.<seq>.part`` and
-``/.stst-tmp`` (see below), and the signal files ``/.stst-commit-once``
-and so on.
+The exception are the signal files ``/.stst-commit-once``,
+``/.stst-commit-always``, ``/.stst-nocommit-once`` and
+``/.stst-nocommit-always`` (see `Committing the root`_).
 
 
 Committing the root
 ===================
-
-*Planned, not implemented yet.*
 
 The root overlay cannot be unmounted while the system runs, and its
 lower layer must not change while it is mounted. A commit is therefore
@@ -225,6 +233,31 @@ lower layers. They hide whatever the fold had done halfway, so the
 running system sees the intended state. The next boot tries again.
 Messages are on the console and in ``dmesg``.
 
+Setting it up
+-------------
+
+In ``stst.mode=maint``:
+
+#. Add ``commit=shutdown`` to ``stst.root=`` to take a checkpoint at
+   every shutdown. Without it, only a signal file asks for one:
+   ``touch /.stst-commit-once`` in the running system commits at the next
+   shutdown. ``/.stst-nocommit-once`` suppresses one checkpoint; the
+   ``-always`` variants act at every shutdown. A commit request wins.
+#. Keep ``/.stst-mnt`` mounted at shutdown. ``localmount`` unmounts all
+   file systems when going down; without the upper layer there is
+   nothing to save. In ``/etc/conf.d/localmount``::
+
+      no_umounts="/.stst-mnt|/.stst-mnt/.*"
+
+#. Enable the service, in the shutdown runlevel::
+
+      rc-update add stst-checkpoint shutdown
+
+It runs after ``killprocs`` and ``savecache``, when nobody writes any
+more, and before ``mount-ro``. ``stst info /`` lists the checkpoints that
+wait for the fold (``deltas``). ``stst commit /`` refuses: the root is
+committed only through checkpoint and fold.
+
 Things to know:
 
 * In ``stst.mode=maint`` there is no overlay to take the checkpoints.
@@ -238,3 +271,9 @@ Things to know:
   it does not fit; the changes of that session are then lost.
 * stst keeps no checksums of its own. Silent data corruption on the
   volume is a matter of the volume (RAID or similar).
+* ``-once`` signal files belong to the running session: create them
+  while the stack is active. Created in maintenance, they are part of the
+  root file system and are removed only by a checkpoint; a
+  ``/.stst-nocommit-once`` created there suppresses every checkpoint
+  until it is removed by hand.
+* Names with a newline are not supported in a fold.
