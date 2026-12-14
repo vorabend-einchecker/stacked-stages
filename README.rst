@@ -85,6 +85,9 @@ Managed by OpenRC
 `doc/usage.rst <doc/usage.rst>`_ for the full guide with examples,
 signal files and options.
 
+The root file system as a stack (``init=/sbin/stst-init``) is described
+in `doc/rootfs.rst <doc/rootfs.rst>`_.
+
 Running the tests
 =================
 
