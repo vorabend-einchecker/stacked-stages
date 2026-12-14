@@ -628,6 +628,12 @@ stackInfo() {
 		stackPrint mounted no
 		stackPrint changes -
 	fi
+	# A store without generations (plain) has no pointers and no
+	# generation files: the tree is changed in place.
+	if [ "$(storeCall caps)" = inplace ]; then
+		stackPrint generation "plain (in place)"
+		return 0
+	fi
 	for p in current valid previous; do
 		if g=$(ptrCall get "$stackStore" "$p"); then
 			corePtrGet "$p" >/dev/null || g="$g (dangling)"

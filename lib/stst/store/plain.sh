@@ -16,7 +16,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 store_plain_caps() {
-	echo plain
+	echo inplace
 }
 
 store_plain_genList() {

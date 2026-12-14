@@ -55,6 +55,7 @@ cat /run/stst/root/stack >/results/record 2>/dev/null
 echo new >/written 2>/dev/null && echo yes >/results/written
 ls -a /.stst-mnt >/results/stst-mnt 2>/dev/null
 [ -e /.stst-mnt/lower/written ] && echo yes >/results/lower-written
+/src/sbin/stst info / >/results/info 2>&1
 echo done >/results/done
 INIT
 chmod 0755 "$rbRoot/testinit"
