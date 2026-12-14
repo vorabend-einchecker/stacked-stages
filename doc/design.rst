@@ -179,7 +179,12 @@ Checkpoint
 
 Fold
    Faltet Deltas in die Schicht darunter; in die Generation gefaltet ist
-   das ein Commit.
+   das ein Commit. In einen Store ohne Generationen (``plain``) ist ein
+   Fold eine Änderung der einzigen Generation an Ort und Stelle, von
+   GenA nach GenB: schrittweise und nicht atomar, aber wiederholbar. Aus
+   der Ferne betrachtet ist das dasselbe wie eine Wartung im Modus
+   ``stst.mode=maint``, die nach und nach den nächsten Stand formt, ohne
+   den alten zu erhalten.
 
 
 Architektur
@@ -851,6 +856,9 @@ fstab
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``fold.max``   | Anzahl                                     | ``8``          | Fold wird fällig ab dieser Anzahl Deltas     |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``delta.format``| ``squashfs``, später ``dir``              | ``squashfs``   | Format der Deltas; zuerst nur ``squashfs``   |
+|                |                                            |                | (Root-Stapel)                                |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
 
 Kompressor-Defaults: Bei zwei Schichten immer ``xz``. Bei drei oder mehr
 Schichten ``zstd`` für Zwischenschichten und ``xz`` für die unterste.
@@ -1239,9 +1247,12 @@ OpenRC-Services
    ihres Laufzeitdatensatzes: Commit gemäß ``commit=`` und
    Signaldateien. Stapel, die durch OpenRC verwaltet werden, hängt ihr
    eigener Dienst ``stst.<name>`` aus. Den Root-Stapel lässt er in Ruhe;
-   ``mount-ro`` macht ihn read-only. Der Root-Commit beim Shutdown
-   (spätere Ausbaustufe) braucht einen eigenen Dienst im
-   Shutdown-Runlevel nach ``killprocs`` und vor ``mount-ro``.
+   ``mount-ro`` macht ihn read-only.
+
+``stst-checkpoint``
+   Shutdown-Runlevel, nach ``killprocs`` und ``savecache``, vor
+   ``mount-ro``. Checkpoint des Root-Stapels, siehe `Commit des
+   Root-Stapels`_.
 
 ``stst-validate``
    Default-Runlevel, spät. Setzt ``valid`` für Stapel mit
@@ -1284,10 +1295,14 @@ deshalb ``/proc/cmdline``. ``/run`` ist beim Start noch nicht gemountet.
 
 #. ``/proc`` mounten, falls nötig, und ``/proc/cmdline`` auswerten.
 #. Läuft ``stst-init`` nicht als PID 1: Abbruch mit Meldung.
-#. Bei ``stst=off`` (Alias ``overlay=disable``), bei ``stst.mode=maint``
-   und ohne ``stst.root=``: ein selbst gemountetes ``/proc`` wieder
-   aushängen und sofort das ursprüngliche Init starten. Die Wurzel bleibt
-   so, wie ``ro``/``rw`` auf der Kernel-Kommandozeile es bestimmt.
+#. Bei ``stst=off`` (Alias ``overlay=disable``) und ohne ``stst.root=``:
+   stst hält still, siehe `Betriebsarten`_. Ein selbst gemountetes
+   ``/proc`` wieder aushängen und sofort das ursprüngliche Init starten.
+   Die Wurzel bleibt so, wie ``ro``/``rw`` auf der Kernel-Kommandozeile es
+   bestimmt.
+#. Wartende Deltas falten, siehe `Commit des Root-Stapels`_. Bei
+   ``stst.mode=maint`` danach das ursprüngliche Init wie bei ``stst=off``
+   starten.
 #. Fehlende Module laden (``overlay``), nur als Versuch.
 #. Das Root-Dateisystem read-only machen (``mount -o remount,ro /``,
    also den Superblock, nicht nur den Mount), siehe `Untere Schicht
@@ -1301,7 +1316,9 @@ deshalb ``/proc/cmdline``. ``/run`` ist beim Start noch nicht gemountet.
       Der Upper: ein eigener tmpfs mit ``upper.opts``, darin ``upper/``
       und ``work/``.
    ``merged``
-      Das Overlay mit Quelle ``stst:root@plain``.
+      Das Overlay mit Quelle ``stst:root@plain``. Ist ein Fold
+      gescheitert, liegen die noch nicht gefalteten Deltas als weitere
+      untere Schichten darüber (``lowerdir=delta.N:…:delta.1:lower``).
 
 #. Alle übrigen Mounts der alten Wurzel (``/dev``, ``/proc``, ``/sys``,
    ``/usr`` …) per ``mount --rbind`` ins Overlay übernehmen. Kopieren
@@ -1346,12 +1363,174 @@ wenn die Kernel-Kommandozeile ``rw`` verlangt:
 Ohne aktives stst (``stst=off``, ``stst.mode=maint``, kein
 ``stst.root=``) gilt die Kernel-Kommandozeile unverändert.
 
-Jeder Commit in eine beschreibbare untere Schicht (``plain``,
+Jedes Schreiben in eine beschreibbare untere Schicht (``plain``,
 ``writable``) muss diese vorübergehend ``rw`` mounten und danach wieder
-``ro``. Dieses Zeitfenster ist im Stromausfall-Konzept zu
-berücksichtigen. In der ersten Ausbaustufe hat ein ``plain``-Root keinen
-Commit; ``stst commit`` meldet das, gewartet wird über
-``stst.mode=maint``.
+``ro``. Beim Root-Stapel geschieht das nur an zwei Stellen: beim
+Checkpoint im Shutdown (eine neue Datei) und beim Fold in ``stst-init``,
+bevor das Overlay gemountet ist. Die untere Schicht wird also nie unter
+einem gemounteten Overlay verändert, siehe `Commit des Root-Stapels`_.
+
+Betriebsarten
+-------------
+
+Aktiv (``stst.root=<optionen>``)
+   Wartende Deltas falten, Stapel aufbauen, ursprüngliches Init starten.
+``stst.mode=maint``
+   Alles Wartende zu Ende führen (Fold, später auch Checkpoint-Reste),
+   dann das ursprüngliche Init ohne Stapel auf der Wurzel starten, mit
+   ``ro``/``rw`` gemäß Kernel-Kommandozeile. Der empfohlene Weg für
+   Wartung, Updates und Paketinstallation.
+``stst=off``
+   Notfall, nicht für den regelmäßigen Gebrauch. stst hält vollständig
+   still: kein Fold, kein Löschen, kein Umbenennen, auch wartende Deltas
+   bleiben unberührt. Gedacht für Reparaturen, das Vergrößern eines
+   Dateisystems und Ähnliches. Wer danach wieder aktiv bootet, bekommt
+   die wartenden Deltas gefaltet, auch über inzwischen gemachte
+   Änderungen hinweg; das ist zu dokumentieren.
+Ohne ``stst.root=`` bzw. ohne ausreichende Parameter
+   Wie ``stst=off``. Bewusst einfach gehalten; die Benutzerdokumentation
+   beschreibt das Verhalten.
+
+Fernziel: Änderungen am Root-Dateisystem „offline“, also in der Phase
+von ``stst-init`` vor dem Overlay, ohne separates Boot-Medium, etwa eine
+Shell oder ein Hook an dieser Stelle.
+
+Commit des Root-Stapels
+-----------------------
+
+Das Root-Overlay lässt sich im laufenden System nicht aushängen: Jeder
+Prozess, auch PID 1, hat dort seine Wurzel und seine Programme. Die
+untere Schicht darf unter dem gemounteten Overlay nicht verändert werden
+(das Verhalten des Overlays wäre undefiniert). Der Commit wird deshalb
+geteilt, nach dem Vorbild der verzögerten Merges von LVM:
+
+Checkpoint beim Shutdown
+   Der Upper wird als Delta auf die untere Schicht gesichert. Das ist ein
+   Schreibvorgang mit einer einzigen neuen Datei, mit ``.part``, ``sync``,
+   ``rename``, ``sync`` atomar.
+Fold beim nächsten Boot
+   ``stst-init`` faltet die Deltas in die untere Schicht, bevor das
+   Overlay gemountet ist und bevor ein Dienst läuft. Mit voller Kontrolle,
+   ohne undefiniertes Verhalten.
+
+Für ``plain`` ist der Fold eine Änderung an Ort und Stelle (siehe
+`Begriffe`_): nicht atomar, aber wiederholbar. Das Delta selbst ist das
+Journal; es wird erst gelöscht, wenn der Fold vollständig und
+synchronisiert ist.
+
+Namensraum
+   Alle Namen ``/.stst-*`` auf der Wurzel gehören stst. Sie kommen nie in
+   ein Delta und werden nie gefaltet:
+
+   ``/.stst-mnt``
+      Montagebereich (siehe `Ablauf`_).
+   ``/.stst-delta.<seq>``
+      Delta, ``<seq>`` fünfstellig wie Generationsnummern, aufsteigend.
+      Format nach ``delta.format``; zuerst nur SquashFS.
+   ``/.stst-delta.<seq>.part``
+      Delta im Entstehen; ``stst-init`` entfernt Reste.
+   ``/.stst-tmp/``
+      Zwischendateien des Folds, auf demselben Dateisystem wie das Ziel,
+      damit ``rename`` atomar ersetzt. Liegt außerhalb der Sicht.
+
+   Die Signaldateien ``/.stst-commit-once`` usw. liegen ebenfalls in
+   diesem Namensraum, werden aber wie bei allen Stapeln behandelt.
+
+Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
+   #. Zeitpunkt: nach ``killprocs`` und ``savecache``, vor ``mount-ro``.
+      Es schreibt niemand mehr in den Upper; der OpenRC-Cache von
+      ``savecache`` ist schon enthalten.
+   #. ``commit=`` und Signaldateien auswerten; ohne Änderungen kein
+      Delta.
+   #. Upper direkt lesen (``/.stst-mnt/rw/upper``), nie durch das Overlay.
+      Das setzt voraus, dass ``localmount`` beim Herunterfahren
+      ``/.stst-mnt`` nicht aushängt: ``no_umounts`` bzw.
+      ``RC_NO_UMOUNTS``. Sonst ist der Upper nur noch im Overlay
+      erreichbar.
+   #. Nächste freie ``<seq>`` bestimmen, untere Schicht ``rw``.
+   #. ``mksquashfs`` des Uppers ohne ``/.stst-*`` und ohne Signaldateien
+      mit ``-once`` nach ``/.stst-delta.<seq>.part``, ``sync``.
+   #. ``rename`` auf ``/.stst-delta.<seq>``, ``sync``.
+   #. Untere Schicht wieder ``ro``.
+
+   Ist der Platz zu knapp, wird der Checkpoint verweigert und gemeldet;
+   die Änderungen der Sitzung gehen dann verloren wie ohne Commit.
+
+Fold (in ``stst-init``)
+   #. Reste ``/.stst-delta.*.part`` und den Inhalt von ``/.stst-tmp/``
+      entfernen.
+   #. Untere Schicht ``rw``.
+   #. Deltas in aufsteigender Reihenfolge, jedes vollständig:
+
+      * Whiteout (Character Device 0/0): Pfad in der unteren Schicht
+        entfernen, auch Verzeichnisse samt Inhalt.
+      * Verzeichnis mit ``trusted.overlay.opaque=y``: Inhalt des
+        Verzeichnisses in der unteren Schicht entfernen, dann wie ein
+        gewöhnliches Verzeichnis behandeln.
+      * Gewöhnliches Verzeichnis: anlegen, falls es fehlt; Eigentümer,
+        Rechte, Zeiten und Xattrs übernehmen (ohne ``trusted.overlay.*``).
+      * Datei, Symlink, Gerätedatei: nach ``/.stst-tmp/`` schreiben, mit
+        Eigentümer, Rechten, Zeiten und Xattrs, dann per ``rename`` an
+        ihren Platz. Das ersetzt den Namen, nicht die Inode; harte Links
+        der unteren Schicht verhalten sich wie unter OverlayFS.
+      * ``sync``, dann das Delta löschen, ``sync``.
+
+   #. Untere Schicht wieder ``ro``.
+
+   Jede Regel ist wiederholbar. Ein Stromausfall mitten im Fold führt beim
+   nächsten Boot zu einem neuen Fold desselben Deltas von vorn; danach
+   ist der Stand derselbe, als wäre nichts passiert.
+
+   ``redirect_dir=off,metacopy=off`` sind für den Root-Stapel Pflicht:
+   Nur dann enthält der Upper vollständige Dateien, und der Fold muss
+   keine Verweise auflösen.
+
+Scheitert der Fold
+   (defektes Delta, Platte voll) bleiben die Deltas liegen. Die untere
+   Schicht ist dann in einem gemischten Zustand. ``stst-init`` baut den
+   Stapel trotzdem auf, mit den verbliebenen Deltas als untere Schichten
+   über ``lower``. Die Deltas verdecken, was der Fold halb erledigt hat:
+   Ersetztes wird von der Fassung im Delta überdeckt, noch nicht
+   Gelöschtes vom Whiteout, halb Geleertes vom Opaque-Kennzeichen. Die
+   laufende Sicht ist damit der beabsichtigte Stand, und die untere
+   Schicht wird weiterhin nur im Fold beschrieben. Der nächste Checkpoint
+   legt ein weiteres Delta an, der nächste Boot versucht den Fold erneut.
+   Meldung auf Konsole und in ``dmesg``. ``stst.onerror`` gilt nur, wenn
+   der Aufbau des Stapels selbst scheitert.
+
+   Bei ``stst.mode=maint`` gibt es keinen Stapel, der die Deltas
+   aufnehmen könnte. Scheitert dort der Fold, startet das Init auf der
+   gemischten unteren Schicht, mit deutlicher Meldung; die Reparatur ist
+   Aufgabe der Wartung. Ein späterer Fold der verbliebenen Deltas
+   überschreibt Änderungen aus dieser Wartung; das ist zu dokumentieren.
+
+Platz
+   Spitze beim Fold: das komprimierte Delta, die entpackten Änderungen und
+   die größte einzelne Datei. Das ist dieselbe Größenordnung wie bei jedem
+   Commit auf einem gemeinsamen Volume und wird dokumentiert, nicht
+   geprüft.
+
+Prüfsummen
+   Keine eigenen. SquashFS hat keine Prüfsummen über die Daten;
+   schleichende Fehler sind Sache des Volumes (RAID o. ä.). Ein solcher
+   Fehler zeigt sich als gescheiterter Fold, und der Stapel läuft mit dem
+   Delta als Schicht weiter.
+
+Absturz während des Checkpoints oder Folds:
+
++-------------------------------------+-------------------------------------+-------------------------------------------------+
+| Absturz während                     | Zustand                             | Verhalten beim nächsten Boot                    |
++=====================================+=====================================+=================================================+
+| Checkpoint, vor ``rename``          | ``.part`` unvollständig             | ``.part`` wird entfernt; Sitzung ohne Commit    |
++-------------------------------------+-------------------------------------+-------------------------------------------------+
+| Checkpoint, nach ``rename``         | Delta vollständig, untere Schicht   | Fold wie geplant                                |
+|                                     | evtl. noch ``rw``                   |                                                 |
++-------------------------------------+-------------------------------------+-------------------------------------------------+
+| Fold eines Deltas                   | untere Schicht gemischt, Delta noch | Fold desselben Deltas von vorn                  |
+|                                     | vorhanden, Reste in ``/.stst-tmp/`` |                                                 |
++-------------------------------------+-------------------------------------+-------------------------------------------------+
+| Fold, nach dem Löschen eines Deltas | dieses Delta vollständig gefaltet   | Fold der übrigen Deltas                         |
++-------------------------------------+-------------------------------------+-------------------------------------------------+
 
 Verkettung zum ursprünglichen Init
 ----------------------------------
@@ -1460,6 +1639,8 @@ Repository-Struktur
    stacked-stages/
        doc/
            design.rst
+           usage.rst             Benutzerhandbuch (englisch)
+           rootfs.rst            Root-Stapel (englisch)
        lib/stst/
            defaults.sh           alle Defaults an einer Stelle
            core.sh               Transaktionen, Dispatcher, Meldungen, mountinfo
@@ -1485,6 +1666,7 @@ Repository-Struktur
        openrc/
            stst.initd
            stst-shutdown.initd
+           stst-checkpoint.initd
            stst-validate.initd
        examples/
            conf.d/stst.kernel-src
@@ -1558,6 +1740,15 @@ Folgt auf das Fundament, nutzt dieselbe Bibliothek.
   ``maint``, Verkettung zum ursprünglichen Init (``stst.init``,
   ``originit``) und Fehlerpolitik. Läuft mit und ohne Initramfs.
 * Root zunächst ohne Commit: flüchtig, Wartung per ``stst.mode=maint``.
+
+Root-Commit
+-----------
+
+* Checkpoint beim Shutdown (``stst-checkpoint``), Deltas als SquashFS
+  (``delta.format=squashfs``).
+* Fold in ``stst-init`` vor dem Overlay, auch bei ``stst.mode=maint``.
+* Stapeln verbliebener Deltas nach einem gescheiterten Fold.
+* Schutz von ``/.stst-mnt`` vor ``localmount``.
 
 Generationen für beschreibbare Stores
 -------------------------------------
@@ -1649,8 +1840,16 @@ Offene Punkte und zu verifizierende Annahmen
 
 * Wie verhält sich ``overlaytmpfs`` des Alpine-Initramfs zu
   ``stst-init``? (``init=`` reicht das Initramfs durch, am RPi geprüft.)
-* Root-Commit beim Shutdown: Reihenfolge ``killprocs`` und ``mount-ro``
-  im OpenRC-Shutdown-Runlevel auf Alpine und Gentoo.
+* Root-Commit beim Shutdown: Reihenfolge ``killprocs``, ``savecache``
+  und ``mount-ro`` im OpenRC-Shutdown-Runlevel auf Alpine und Gentoo.
+* Übernimmt ``mksquashfs`` Whiteouts (Character Device 0/0) und
+  ``trusted.overlay.opaque`` unverändert? Wertet OverlayFS beides aus
+  einer SquashFS-Schicht korrekt aus?
+* Hängt ``localmount`` beim Herunterfahren ``/.stst-mnt/lower`` und
+  ``/.stst-mnt/rw`` aus, und gelingt das ohne ``EBUSY`` (OverlayFS hält
+  private Kopien seiner Schicht-Mounts)? Sonst ruft ``do_unmount``
+  ``fuser -k -m`` auf. Unabhängig davon: ``/.stst-mnt`` über
+  ``no_umounts`` ausnehmen.
 * busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
   der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
   weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper

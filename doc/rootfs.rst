@@ -1,0 +1,211 @@
+===========================
+stst – The root file system
+===========================
+
+``stst-init`` turns ``/`` into an overlay over the root file system. The
+root file system itself stays read-only; all changes go to a tmpfs. This
+protects the root file system against power loss and makes every boot
+start from a known state.
+
+This document covers the root stack only. Stacks below the root (like
+``/usr/src``) are described in the user guide (``usage.rst``).
+
+.. contents::
+   :local:
+
+
+How it works
+============
+
+The kernel, or the initramfs, mounts the root file system as usual and
+starts the program given by ``init=``. With ``init=/sbin/stst-init`` this
+is stst. As the first process (PID 1) it
+
+* remounts the root file system read-only,
+* builds the overlay below ``/.stst-mnt``, with the root file system as
+  the lower layer and a tmpfs as the upper layer,
+* takes all existing mounts (``/dev``, ``/proc``, ``/sys``, a separate
+  ``/usr`` …) into the overlay, creates ``/run`` as tmpfs and writes its
+  runtime record there,
+* switches to the overlay with ``pivot_root`` and starts the real init
+  with the same process id.
+
+Every step is shown on the console and written to the kernel log
+(``dmesg | grep stst-init``).
+
+After the boot:
+
+``/``
+   the overlay, writable; source ``stst:root@plain`` in
+   ``/proc/self/mountinfo``
+``/.stst-mnt/lower``
+   the root file system, read-only
+``/.stst-mnt/rw/upper``
+   all changes since the boot
+
+The root file system is read-only also if the kernel command line says
+``rw``: OverlayFS does not allow changes to its lower layer while it is
+mounted, and only a read-only file system survives power loss safely.
+
+
+Requirements
+============
+
+* ``/sbin/stst``, ``/usr/lib/stst`` and a shell on the root file system.
+  ``make install`` installs them, the symlink ``/sbin/stst-init`` and the
+  empty directory ``/.stst-mnt``.
+* A separate ``/usr`` must be mounted before ``stst-init`` runs, e.g. by
+  the initramfs.
+* The kernel module ``overlay``, built in or loadable from the root file
+  system.
+* An initramfs, if there is one, must pass ``init=`` on. Alpine
+  ``mkinitfs`` does (checked on a Raspberry Pi with the root on LVM).
+
+
+Kernel command line
+===================
+
+Example for ``cmdline.txt`` on a Raspberry Pi (one line)::
+
+   root=/dev/vg0/root rootfstype=f2fs ro console=ttyAMA0,115200 init=/sbin/stst-init stst.root=store=plain,upper.opts=size=25%
+
+``stst export-as kernel-cmdline -o store=plain / /`` prints the two stst
+parameters with all defaults.
+
+``init=/sbin/stst-init``
+   Starts stst. Without it, nothing of stst runs at boot.
+``stst.root=<options>``
+   The options of the root stack, written like mount options. Currently
+   ``store=plain`` (the root file system as it is) with ``upper=tmpfs``.
+   ``upper.opts`` sets the tmpfs options, e.g. ``size=25%``; without a
+   size, tmpfs takes half of the RAM.
+``stst.init=<path>``
+   The real init, default ``/sbin/init``. ``originit=`` is an alias.
+   Arguments of ``stst-init`` are passed on.
+``stst.onerror=init|shell|panic``
+   What happens if the stack cannot be assembled, see `Failures`_.
+``stst.mode=maint``
+   Maintenance, see `Modes`_.
+``stst=off``
+   Emergency, see `Modes`_. ``overlay=disable`` is an alias.
+
+Parameters with a dot are not passed to init as environment by the
+kernel; ``stst-init`` reads ``/proc/cmdline`` itself.
+
+
+Modes
+=====
+
+Active (``stst.root=`` given)
+   The overlay is assembled as described above. Changes are lost at the
+   next boot, unless they are committed (planned, see `Committing the
+   root`_).
+
+``stst.mode=maint``
+   The recommended way to change the root file system: updates, package
+   installation, configuration. ``stst-init`` first finishes everything
+   pending (planned: folding checkpoints), then starts the real init
+   directly on the root file system, read-write or read-only as the
+   kernel command line says (``rw`` is what you usually want here).
+
+``stst=off``
+   Emergency only, not for regular use. stst does nothing at all and
+   leaves everything pending untouched, so that you can repair the
+   system, grow a file system and the like. The real init starts on the
+   root file system exactly as the kernel mounted it.
+
+Without ``stst.root=``
+   Same as ``stst=off``. ``init=/sbin/stst-init`` alone does no harm.
+
+
+Failures
+========
+
+If a step fails before the switch, ``stst-init`` undoes everything it
+did, gives the root file system back its original read-only or
+read-write state, and then follows ``stst.onerror``:
+
+``init`` (default)
+   Boots the root file system without overlay, as the kernel mounted it.
+   The device stays reachable; the reason is on the console and in
+   ``dmesg``.
+``shell``
+   Starts ``/bin/sh`` as PID 1 on the console. Leaving the shell ends
+   PID 1, and the kernel panics (and reboots according to ``panic=``).
+``panic``
+   Ends ``stst-init``; the kernel panics.
+
+To check the fallback, boot once with an invalid option, e.g.
+``stst.root=store=plain,upper.opts=nonsense``. The system must come up
+normally, with the failure in ``dmesg``.
+
+
+Shutdown
+========
+
+The root stack needs nothing at shutdown: ``mount-ro`` makes ``/``
+read-only, and the tmpfs is discarded.
+
+``stst-shutdown`` (``rc-update add stst-shutdown boot``) unmounts the
+other stacks managed by mount before ``localmount`` does, so that their
+commit happens. It leaves the root stack alone.
+
+
+Reserved names
+==============
+
+All names ``/.stst-*`` in the root directory belong to stst. They are
+never part of a checkpoint and never folded. Currently:
+
+``/.stst-mnt``
+   assembly area and diagnostic view (``lower``, ``rw``)
+
+Planned: ``/.stst-delta.<seq>``, ``/.stst-delta.<seq>.part`` and
+``/.stst-tmp`` (see below), and the signal files ``/.stst-commit-once``
+and so on.
+
+
+Committing the root
+===================
+
+*Planned, not implemented yet.*
+
+The root overlay cannot be unmounted while the system runs, and its
+lower layer must not change while it is mounted. A commit is therefore
+split in two:
+
+Checkpoint at shutdown
+   After ``killprocs``, the service ``stst-checkpoint`` saves the upper
+   layer as one new file on the root file system,
+   ``/.stst-delta.<seq>`` (a SquashFS image). The file is written under a
+   temporary name and renamed when complete, so a power loss leaves
+   either a complete checkpoint or none.
+
+Fold at the next boot
+   ``stst-init`` applies the pending checkpoints to the root file system,
+   oldest first, before the overlay is mounted and before any service
+   runs. Each checkpoint is deleted only after it is applied completely.
+
+A fold changes the root file system in place: it is not atomic, but it
+can be repeated. If the power fails during a fold, the next boot simply
+folds the same checkpoint again.
+
+If a fold fails (a damaged checkpoint, a full file system), the
+checkpoints stay, and the overlay is assembled with them as additional
+lower layers. They hide whatever the fold had done halfway, so the
+running system sees the intended state. The next boot tries again.
+Messages are on the console and in ``dmesg``.
+
+Things to know:
+
+* In ``stst.mode=maint`` there is no overlay to take the checkpoints.
+  If the fold fails there, the system runs on a partly folded root file
+  system; repairing it is part of the maintenance. A later fold of the
+  remaining checkpoints overwrites changes made in that maintenance.
+* After a boot with ``stst=off``, pending checkpoints are folded at the
+  next active boot, also over changes made in the meantime.
+* Space: a fold needs room for the compressed checkpoint plus the
+  changed files plus the largest single file. A checkpoint is refused if
+  it does not fit; the changes of that session are then lost.
+* stst keeps no checksums of its own. Silent data corruption on the
+  volume is a matter of the volume (RAID or similar).

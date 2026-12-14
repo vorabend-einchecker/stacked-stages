@@ -295,45 +295,10 @@ at boot. ``export-as kernel-cmdline`` is for the root stack only (see
 The root stack
 ==============
 
-``stst-init`` makes ``/`` an overlay over the root file system: the root
-file system stays read-only, all changes go to a tmpfs and are gone at
-the next boot. It runs as the first process, after the kernel (or the
-initramfs) has mounted the root file system, and then starts the real
-init. Kernel command line, e.g. in ``cmdline.txt`` on a Raspberry Pi::
-
-   ... init=/sbin/stst-init stst.root=store=plain,upper.opts=size=25%
-
-``stst export-as kernel-cmdline -o store=plain / /`` prints these two
-parameters with all defaults. Parameters:
-
-``stst.root=<options>``
-   Options of the root stack, like for mount. This stage supports
-   ``store=plain`` (the root file system as it is) with ``upper=tmpfs``;
-   there is no commit, ``stst commit`` refuses.
-``stst.init=<path>``
-   The init to start (default ``/sbin/init``); ``originit=`` is an alias.
-   Arguments of ``stst-init`` are passed on.
-``stst.onerror=init|shell|panic``
-   What happens if the stack cannot be assembled. ``init`` (default)
-   rolls back and boots the root file system as the kernel mounted it,
-   so the device stays reachable; the reason is on the console and in
-   ``dmesg`` (``stst-init:``). ``shell`` starts ``/bin/sh``, ``panic``
-   ends ``stst-init``.
-``stst=off``, ``stst.mode=maint``
-   stst stays inactive: the real init starts on the root file system
-   exactly as the kernel command line (``ro``/``rw``) says. Use this for
-   maintenance, e.g. to install updates. ``overlay=disable`` is an alias
-   for ``stst=off``.
-
-With an active stack, the root file system itself is always mounted
-read-only, also with ``rw`` on the kernel command line. It is visible at
-``/.stst-mnt/lower``, the changes at ``/.stst-mnt/rw/upper``.
-``stst-init`` needs ``/sbin/stst``, ``/usr/lib/stst`` and a shell on the
-root file system; a separate ``/usr`` must be mounted before, e.g. by the
-initramfs. ``/.stst-mnt`` must exist (``make install`` creates it).
-
-The real init sees a mounted ``/run``: ``stst-init`` creates it as tmpfs
-for its runtime record. OpenRC accepts that.
+``stst-init`` makes ``/`` an overlay over the read-only root file system,
+started with ``init=/sbin/stst-init stst.root=store=plain`` on the kernel
+command line. Modes, failure handling, requirements and examples are in
+the separate document ``rootfs.rst``.
 
 Signal files
 ============
