@@ -243,20 +243,42 @@ by hand that works, as configuration. It only prints; redirect the
 output where it belongs::
 
    # stst export-as fstab kernel-src
-   %stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,commit=shutdown,noauto 0 0
+   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
 
    # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
    # cat /etc/conf.d/stst.kernel-src
    # /etc/conf.d/stst.kernel-src
    # exported by "stst export-as confd kernel-src"
    STST_TARGET='/usr/src'
+   STST_SOURCE='/var/lib/stst/kernel-src'
    STST_STORE='squashfs'
+   STST_UPPER='tmpfs'
+   STST_MODE='sealed'
    STST_COMMIT='shutdown'
+   STST_KEEP='1'
+   ...
+
+The export is meant to keep working when a default of stst changes in a
+later version:
+
+* The store is written as absolute path, even if it was given as
+  ``%stst/<dir>``.
+* All options are written with their effective value, also if they were
+  not set, except ``progress`` (display only), ``lower`` and
+  ``upper.path`` (derived from target and name), which are written only
+  if set.
+* ``upper.opts`` and ``ovl.opts`` are merged key by key with their
+  defaults, like mount does with its options; the export contains the
+  effective sum.
+
+Before updating stst, export your stacks and use the output as
+configuration: the update then keeps the behaviour of your installation,
+and you can try new defaults separately. Defaults of the tools and the
+kernel (mksquashfs block size, tmpfs size) are not covered.
 
 The fstab line always contains ``noauto``; remove it to mount the stack
-at boot. ``STST_SOURCE`` is left out if it is the default
-``%stst/<name>``. A format for the kernel command line follows with the
-root stage.
+at boot. A format for the kernel command line follows with the root
+stage.
 
 Signal files
 ============
@@ -298,7 +320,8 @@ Options
 +--------------------+------------------------------------------------------+
 | ``upper``          | ``tmpfs`` (default) or ``none`` (read-only stack)    |
 +--------------------+------------------------------------------------------+
-| ``upper.opts``     | list of tmpfs mount options, e.g. ``size=2g``        |
+| ``upper.opts``     | list of tmpfs mount options, e.g. ``size=2g``;       |
+|                    | merged with the default ``mode=0755``                |
 +--------------------+------------------------------------------------------+
 | ``commit``         | ``manual`` (default) or ``shutdown``                 |
 +--------------------+------------------------------------------------------+
@@ -319,9 +342,12 @@ Options
 +--------------------+------------------------------------------------------+
 | ``squashfs.comp``  | compressor for mksquashfs (default ``xz``)           |
 +--------------------+------------------------------------------------------+
-| ``squashfs.opts``  | list of further mksquashfs arguments                 |
+| ``squashfs.opts``  | list of further mksquashfs arguments; a value that   |
+|                    | is set, also an empty one, replaces the default      |
 +--------------------+------------------------------------------------------+
-| ``ovl.opts``       | list of further OverlayFS options                    |
+| ``ovl.opts``       | list of OverlayFS options; merged with the default   |
+|                    | ``redirect_dir=off``, ``metacopy=off``,              |
+|                    | ``index=off``                                        |
 +--------------------+------------------------------------------------------+
 | ``signal.owner``   | owner of valid signal files, or ``any`` (default     |
 |                    | ``root``)                                            |

@@ -68,8 +68,9 @@ Commands:
   export-as <format> <stack>
                        print the definition of the stack as configuration:
                        fstab (an fstab line with noauto) or confd (the
-                       content of /etc/conf.d/stst.<name>); redirect it
-                       where it belongs
+                       content of /etc/conf.d/stst.<name>), including all
+                       defaults with a persistent effect and the store as
+                       absolute path; redirect it where it belongs
   version              print the version
   help                 this help
 
@@ -85,26 +86,49 @@ cliQuote() {
 	printf "'%s'\n" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# cliExport <format>: print the definition of the loaded stack.
+# cliExportValue <option>
+#
+# Value for export-as, or exit code 1 if the option is not exported.
+# Options marked "always" in defaults.sh are exported with their effective
+# value (also an empty one); the others only if set.
+cliExportValue() {
+	local set
+	eval "set=\${$(configVarOf "$1")+x}"
+	# ststDefExported comes from defaults.sh, sourced by core.sh.
+	# shellcheck disable=SC2154
+	case " $ststDefExported " in
+	*" $1 "*) ;;
+	*) [ -n "$set" ] || return 1 ;;
+	esac
+	coreOptValue "$1"
+}
+
+# cliExport <format>
+#
+# Prints the definition of the loaded stack. The store is written as the
+# resolved absolute path: the location of the generations must not depend
+# on a default that may change later.
 cliExport() {
-	local o var v
+	local o v opts
 	case $1 in
 	fstab)
-		printf '%s %s stst %s,noauto 0 0\n' \
-			"$STST_SOURCE_SPEC" "$STST_TARGET" "$STST_OPTIONS"
+		opts=name=$STST_NAME
+		for o in $configOpts; do
+			[ "$o" = name ] && continue
+			v=$(cliExportValue "$o") || continue
+			opts=$opts,$o=$v
+		done
+		printf '%s %s stst %s,noauto 0 0\n' "$STST_SOURCE" "$STST_TARGET" "$opts"
 		;;
 	confd)
 		printf '# /etc/conf.d/stst.%s\n' "$STST_NAME"
 		printf '# exported by "stst export-as confd %s"\n' "$STST_NAME"
 		printf 'STST_TARGET=%s\n' "$(cliQuote "$STST_TARGET")"
-		if [ "$STST_SOURCE_SPEC" != "%stst/$STST_NAME" ]; then
-			printf 'STST_SOURCE=%s\n' "$(cliQuote "$STST_SOURCE_SPEC")"
-		fi
+		printf 'STST_SOURCE=%s\n' "$(cliQuote "$STST_SOURCE")"
 		for o in $configOpts; do
 			[ "$o" = name ] && continue
-			var=$(configVarOf "$o")
-			eval "v=\${$var-}"
-			[ -n "$v" ] && printf '%s=%s\n' "$var" "$(cliQuote "$v")"
+			v=$(cliExportValue "$o") || continue
+			printf '%s=%s\n' "$(configVarOf "$o")" "$(cliQuote "$v")"
 		done
 		;;
 	esac

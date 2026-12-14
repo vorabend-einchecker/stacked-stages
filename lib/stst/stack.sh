@@ -21,11 +21,11 @@ stackSetup() {
 	stackStore=${STST_SOURCE:-}
 	stackTarget=${STST_TARGET:-}
 	stackLower=${STST_LOWER:-$stackTarget}
-	stackRun=${STST_RUN:-/run/stst}/$stackName
+	stackRun=${STST_RUN:-$ststDefRun}/$stackName
 	stackUpperPath=${STST_UPPER_PATH:-$stackRun/rw}
 	storePlugin=${STST_STORE:-}
-	upperPlugin=${STST_UPPER:-tmpfs}
-	ptrPlugin=${STST_PTR:-symlink}
+	upperPlugin=${STST_UPPER:-$ststDef_upper}
+	ptrPlugin=${STST_PTR:-$ststDef_ptr}
 
 	local v
 	for v in "$stackName" "$stackStore" "$stackTarget" "$storePlugin"; do
@@ -59,7 +59,7 @@ stackSetup() {
 			;;
 		esac
 	done
-	case ${STST_ONERROR:-ro} in
+	case ${STST_ONERROR:-$ststDef_onerror} in
 	ro | fail) ;;
 	*)
 		eerror "Invalid onerror value: '$STST_ONERROR'"
@@ -78,7 +78,7 @@ stackSetup() {
 
 # stackRecordFile [<name>]: path of the record.
 stackRecordFile() {
-	printf '%s/%s/stack\n' "${STST_RUN:-/run/stst}" "${1:-$stackName}"
+	printf '%s/%s/stack\n' "${STST_RUN:-$ststDefRun}" "${1:-$stackName}"
 }
 
 # stackRecordWrite: write the record of the current stack.
@@ -121,7 +121,7 @@ stackRecordRead() {
 # this target.
 stackRecordFindTarget() {
 	local f line
-	for f in "${STST_RUN:-/run/stst}"/*/stack; do
+	for f in "${STST_RUN:-$ststDefRun}"/*/stack; do
 		[ -r "$f" ] || continue
 		while IFS= read -r line; do
 			if [ "$line" = "target=$1" ]; then
@@ -183,14 +183,14 @@ stackMountedNames() {
 # mount a tmpfs there (mode=0755, nosuid, nodev, STST_RUNSIZE, default
 # 128m). The whole system uses it afterwards.
 stackEnsureRun() {
-	case ${STST_RUN:-/run/stst}/ in
+	case ${STST_RUN:-$ststDefRun}/ in
 	/run/*) ;;
 	*) return 0 ;;
 	esac
 	[ -n "$(coreMountsAt /run)" ] && return 0
 	ebegin "Mounting tmpfs at /run"
 	mkdir -p /run &&
-		mount -t tmpfs -o "mode=0755,nosuid,nodev,size=${STST_RUNSIZE:-128m}" run /run
+		mount -t tmpfs -o "mode=0755,nosuid,nodev,size=${STST_RUNSIZE:-$ststDefRunsize}" run /run
 	eend $?
 }
 
@@ -256,7 +256,7 @@ stackDiag() {
 stackDegraded() {
 	ewarn "$1"
 	ewarn "$stackName: only the read-only generation is available at $stackTarget"
-	[ "${STST_ONERROR:-ro}" = ro ]
+	[ "${STST_ONERROR:-$ststDef_onerror}" = ro ]
 }
 
 # stackMount
@@ -338,7 +338,7 @@ stackMountSteps() {
 "*}
 	work=${dirs#*"
 "}
-	mount -t overlay -o "lowerdir=$stackLower,upperdir=$upper,workdir=$work,redirect_dir=off,metacopy=off,index=off${STST_OVL_OPTS:+,$(coreListCommas "$STST_OVL_OPTS")}" \
+	mount -t overlay -o "lowerdir=$stackLower,upperdir=$upper,workdir=$work,$(coreListCommas "$(coreOptValue ovl.opts)")" \
 		"$(stackSource "$gen")" "$stackTarget"
 	eend $? || {
 		stackDegraded "Overlay failed"
@@ -375,7 +375,7 @@ stackBusy() {
 stackSignalValid() {
 	local want uid
 	[ -f "$1" ] || return 1
-	want=${STST_SIGNAL_OWNER:-root}
+	want=${STST_SIGNAL_OWNER:-$ststDef_signal_owner}
 	[ "$want" = any ] && return 0
 	uid=$(stat -c %u "$1" 2>/dev/null) || return 1
 	if [ "$uid" != "$(id -u "$want" 2>/dev/null)" ]; then
@@ -406,7 +406,7 @@ stackWantsCommit() {
 			return 1
 		fi
 	done
-	[ "${STST_COMMIT:-manual}" = shutdown ]
+	[ "${STST_COMMIT:-$ststDef_commit}" = shutdown ]
 }
 
 # stackCommitView [force]

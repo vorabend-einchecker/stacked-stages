@@ -101,7 +101,7 @@ configReset() {
 # configResolveSource <source>: print the store path of a source.
 configResolveSource() {
 	case $1 in
-	%stst/?*) printf '%s/%s\n' "${STST_STOREDIR:-/var/lib/stst}" "${1#%stst/}" ;;
+	%stst/?*) printf '%s/%s\n' "${STST_STOREDIR:-$ststDefStoredir}" "${1#%stst/}" ;;
 	/*) printf '%s\n' "$1" ;;
 	*) return 1 ;;
 	esac
@@ -113,7 +113,7 @@ configResolveSource() {
 # ignored; unknown options, options of later stages and options given
 # twice are errors.
 configParse() {
-	local o k v var seen norm
+	local o k v var seen norm set
 	configReset
 	case "$1$2" in
 	*\\*)
@@ -173,12 +173,14 @@ EOT
 		eerror "Invalid stack name '$STST_NAME' (lowercase letter first; a-z, 0-9, '.', '_', '-')"
 		return 1
 	}
-	# Normalised option string: name first, then all set options.
-	norm=
+	# Normalised option string: name first, then all set options. An
+	# option set to an empty value is kept: for squashfs.opts it replaces
+	# the default.
+	norm=name=$STST_NAME
 	for k in $configOpts; do
-		eval "v=\${$(configVarOf "$k")-}"
-		[ "$k" = name ] && v=$STST_NAME
-		[ -n "$v" ] && norm=${norm:+$norm,}$k=$v
+		[ "$k" = name ] && continue
+		eval "set=\${$(configVarOf "$k")+x} v=\${$(configVarOf "$k")-}"
+		[ -n "$set" ] && norm=$norm,$k=$v
 	done
 	STST_OPTIONS=$norm
 	return 0
@@ -331,7 +333,6 @@ configFromEnv() {
 		esac
 		var=$(configVarOf "$o")
 		v=$(configEnvValue "$var" "$suffix") || continue
-		[ -n "$v" ] || continue
 		case $v in
 		*,*)
 			eerror "Stack $name: $var must not contain commas (use '|' for lists)"

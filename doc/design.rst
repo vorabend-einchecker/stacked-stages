@@ -789,8 +789,9 @@ fstab
 | ``upper``      | ``none``, ``tmpfs``, ``zram``,             | ``tmpfs``      | Upper-Plugin                                 |
 |                | ``persist[:pfad]``                         |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``upper.opts`` | Liste (siehe `Listenwerte`_)               | –              | Optionen für das Upper-Plugin, bei ``tmpfs`` |
-|                |                                            |                | dessen Mount-Optionen                        |
+| ``upper.opts`` | Liste (siehe `Listenwerte`_)               | ``mode=0755``  | Optionen für das Upper-Plugin, bei ``tmpfs`` |
+|                |                                            |                | dessen Mount-Optionen; pro Schlüssel mit dem |
+|                |                                            |                | Default zusammengeführt                      |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``mode``       | ``sealed``, ``maint``                      | ``sealed``     | Betriebsmodus                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -834,8 +835,8 @@ fstab
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``ptr``        | ``symlink``, ``file``, ``ubootenv``        | ``symlink``    | Zeiger-Plugin                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``ovl.opts``   | Liste                                      | –              | Durchreichen an OverlayFS                    |
-|                |                                            |                |                                              |
+| ``ovl.opts``   | Liste                                      | siehe          | Durchreichen an OverlayFS; pro Schlüssel mit |
+|                |                                            | `Defaults`_    | dem Default zusammengeführt                  |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``stages``     | Schichten von oben nach unten, getrennt    | aus ``upper``  | Mehrstufiger Stapel, z. B.                   |
 |                | durch ``:``                                | und ``store``  | ``tmpfs:delta:squashfs``; ersetzt ``upper``  |
@@ -879,6 +880,45 @@ Platzhalter ``%stst/`` steht für das Store-Verzeichnis ``STST_STOREDIR``
   ``STST_STOREDIR`` wirkt erst beim nächsten Mount.
 * Für den Root-Stapel und für Stapel, die ``/var/lib`` enthalten, gilt
   der Default nicht, weil der Store nicht im Stapel liegen darf.
+
+Defaults
+--------
+
+Alle Defaults stehen an einer Stelle, ``lib/stst/defaults.sh``: die
+globalen Einstellungen (``STST_RUN``, ``STST_STOREDIR``,
+``STST_RUNSIZE``) und je Option ihr Default und ihre Einordnung:
+
+``always``
+   Alles, was das laufende System oder die persistenten Daten
+   beeinflusst. ``export-as`` schreibt diese Optionen immer mit ihrem
+   wirksamen Wert, auch ungesetzt, und den Store als absoluten Pfad.
+``ifset``
+   Nur ``progress`` (reine Anzeige) sowie ``lower`` und ``upper.path``,
+   die aus Ziel bzw. Name abgeleitet werden. ``export-as`` schreibt sie
+   nur, wenn sie gesetzt sind. Dass die Generation per Default am
+   Mountpoint liegt (Notbetrieb), ist ein Grundprinzip und wird nicht
+   geändert; ein exportiertes ``lower`` müsste sonst bei jeder Änderung
+   des Ziels von Hand nachgezogen werden.
+
+Listenwerte mit Schlüsseln (``upper.opts``, ``ovl.opts``) werden wie bei
+``mount`` pro Schlüssel mit ihrem Default zusammengeführt; der Wert des
+Admins gewinnt. Defaults: ``upper.opts=mode=0755``,
+``ovl.opts=redirect_dir=off|metacopy=off|index=off``. Exportiert wird die
+wirksame Summe. ``squashfs.opts`` ist eine Argumentliste ohne Schlüssel:
+ein gesetzter Wert, auch ein leerer, ersetzt den Default.
+
+Damit gilt für Updates: Wer seine Stapel mit ``export-as`` exportiert und
+die Ausgabe als Konfiguration verwendet, kann eine neue Version
+installieren, ohne dass sich das Verhalten ändert. Neue Defaults lassen
+sich danach getrennt prüfen und übernehmen. Grenze: Eingefroren werden
+die Defaults von stst, nicht die der Werkzeuge und des Kernels
+(Blockgröße und Kompression von ``mksquashfs``, Größe eines tmpfs,
+Overlay-Features der Kernel-Konfiguration). Was davon für Kompatibilität
+wichtig ist, wird als Default von stst ausdrücklich gesetzt, wie die
+Overlay-Optionen.
+
+Ein gemounteter Stapel behält über seinen Laufzeitdatensatz die
+Definition, mit der er gemountet wurde.
 
 Listenwerte
 -----------
@@ -1349,6 +1389,7 @@ Repository-Struktur
        doc/
            design.rst
        lib/stst/
+           defaults.sh           alle Defaults an einer Stelle
            core.sh               Transaktionen, Dispatcher, Meldungen, mountinfo
            stack.sh              Stapel aufbauen, abbauen, committen
            config.sh             fstab-, cmdline- und conf-Auswertung

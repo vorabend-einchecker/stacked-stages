@@ -46,6 +46,11 @@ store=$stBase/store
 target=$stBase/target
 options=name=t,store=squashfs
 fstab=" "$(cat "$stBase/run/t/stack")" "runtime record"
+# The upper tmpfs gets the default options (upper.opts=mode=0755).
+case $(grep " $stBase/run/t/rw " /proc/mounts) in
+*mode=755*) ;;
+*) testFail "upper tmpfs without the default mode: $(grep " $stBase/run/t/rw " /proc/mounts)" ;;
+esac
 assertStatus 0 "repeated mount" stQuiet stackMount
 assertEq 1 "$(stCount squashfs)" "one generation after repeated mount"
 assertEq 1 "$(stCount overlay)" "one overlay after repeated mount"
