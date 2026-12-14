@@ -29,7 +29,7 @@
 # Options of the option string, in canonical order.
 configOpts='name store upper upper.opts upper.path lower mode commit keep gc'
 configOpts="$configOpts validate onerror hookdir ptr squashfs.comp"
-configOpts="$configOpts squashfs.opts ovl.opts signal.owner progress"
+configOpts="$configOpts squashfs.opts delta.format ovl.opts signal.owner progress"
 
 # Options that belong to mount(8) and are ignored by stst.
 configMountOpts='defaults auto noauto nofail _netdev user nouser users owner'

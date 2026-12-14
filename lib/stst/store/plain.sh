@@ -8,10 +8,10 @@
 # itself. There is exactly one generation, the tree as it is, with the id
 # "plain"; there are no pointers and no generation files.
 #
-# Commit: a plain store has no commit in this stage. A future commit into
-# it must mount the store read-write for the duration of the commit and
-# read-only again afterwards; that window has to be covered by the power
-# loss concept (doc/design.rst, "Untere Schicht read-only").
+# Commit: a plain store is changed in place by a fold (lib/stst/root.sh,
+# lib/stst/delta.sh): checkpoint at shutdown, fold at the next boot, with
+# the store read-write only for these two steps (doc/design.rst, "Commit
+# des Root-Stapels").
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -33,7 +33,8 @@ store_plain_genFile() {
 }
 
 store_plain_genBuild() {
-	eerror "A plain store has no commit yet; maintain it with stst.mode=maint"
+	eerror "A plain store is not committed while it runs: the root stack saves a checkpoint at shutdown"
+	eerror "(commit=shutdown or /.stst-commit-once) and folds it at the next boot"
 	return 1
 }
 

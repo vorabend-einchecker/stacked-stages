@@ -1,0 +1,52 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh
+# The variables are evaluated by openrc-run.
+# shellcheck disable=SC2034
+#
+# stst - Stacked Stages, checkpoint of the root stack at shutdown
+#
+# The root overlay cannot be unmounted while the system runs, and its
+# lower layer must not change under it. So the commit of the root stack is
+# split: this service saves the upper layer as delta /.stst-delta.<seq> on
+# the root file system, and stst-init folds it in at the next boot
+# (doc/design.rst, "Commit des Root-Stapels").
+#
+# It runs in the shutdown runlevel after killprocs and savecache, when
+# nobody writes any more, and before mount-ro. Whether a checkpoint is
+# taken follows commit= of the root stack and the signal files in /.
+#
+#   rc-update add stst-checkpoint shutdown
+#
+# localmount must leave /.stst-mnt mounted at shutdown, in
+# /etc/conf.d/localmount:
+#
+#   no_umounts="/.stst-mnt|/.stst-mnt/.*"
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+description="Save the changes of the root stack as checkpoint for the fold at the next boot"
+
+depend() {
+	after killprocs savecache
+	before mount-ro
+}
+
+STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
+# shellcheck source=../lib/stst/core.sh
+. "$STST_LIBDIR/core.sh"
+# shellcheck source=../lib/stst/config.sh
+. "$STST_LIBDIR/config.sh"
+# shellcheck source=../lib/stst/stack.sh
+. "$STST_LIBDIR/stack.sh"
+# shellcheck source=../lib/stst/root.sh
+. "$STST_LIBDIR/root.sh"
+
+start() {
+	ststProg=$RC_SVCNAME
+	coreMsgInit
+	case ${RC_GOINGDOWN:-} in
+	[Yy][Ee][Ss] | [Tt][Rr][Uu][Ee] | [Oo][Nn] | 1) ;;
+	*) ewarn "Not going down: the checkpoint is taken while the system runs" ;;
+	esac
+	rootCheckpoint
+}
