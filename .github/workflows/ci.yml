@@ -16,10 +16,10 @@ jobs:
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck devscripts
       - name: shellcheck
-        run: shellcheck sbin/stst openrc/stst.initd openrc/stst-shutdown.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
+        run: shellcheck sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
       # Without -p: Debian policy mode, allows "local" (project decision).
       - name: checkbashisms
-        run: checkbashisms -f sbin/stst openrc/stst.initd openrc/stst-shutdown.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
+        run: checkbashisms -f sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
 
   test:
     runs-on: ubuntu-latest
@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install shells
-        run: sudo apt-get update && sudo apt-get install -y dash busybox squashfs-tools psmisc
+        run: sudo apt-get update && sudo apt-get install -y dash busybox squashfs-tools psmisc attr
       - name: Tests (${{ matrix.shell }})
         env:
           STST_SHELL: ${{ matrix.shell }}
@@ -51,5 +51,5 @@ jobs:
       - name: Tests in Alpine ${{ matrix.alpine }} (busybox)
         run: |
           docker run --rm --privileged -v "$PWD:/src:ro" -w /src alpine:${{ matrix.alpine }} \
-            sh -c 'apk add --no-cache squashfs-tools >/dev/null &&
+            sh -c 'apk add --no-cache squashfs-tools attr >/dev/null &&
               busybox | head -1 && STST_SHELL="busybox ash" sh test/run.sh'
