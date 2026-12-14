@@ -117,6 +117,29 @@ Active (``stst.root=`` given)
 Without ``stst.root=``
    Same as ``stst=off``. ``init=/sbin/stst-init`` alone does no harm.
 
+.. important::
+
+   With an active root stack, every change to the root file system is
+   lost at the next boot, configuration included. Even ``rc-update``
+   only creates a symlink in ``/etc/runlevels``, which lives in the
+   tmpfs. Set the system up in ``stst.mode=maint``.
+
+fstab
+=====
+
+Keep the ``/`` line of ``/etc/fstab`` as it is: it describes the root
+device the way it is mounted without stst, in maintenance, with
+``stst=off`` and after a fallback. This is the reference state the
+system falls back to; the active stack is a layer on top of it, defined
+by the kernel command line alone.
+
+Do not add an ``stst`` line for ``/``. stst does not check this; such a
+line is simply wrong in one of the two situations.
+
+With an active stack, OpenRC remounts ``/`` read-write according to the
+``fstab``. This affects the overlay only; the root device below
+``/.stst-mnt/lower`` stays read-only.
+
 
 Failures
 ========
@@ -146,9 +169,15 @@ Shutdown
 The root stack needs nothing at shutdown: ``mount-ro`` makes ``/``
 read-only, and the tmpfs is discarded.
 
-``stst-shutdown`` (``rc-update add stst-shutdown boot``) unmounts the
-other stacks managed by mount before ``localmount`` does, so that their
-commit happens. It leaves the root stack alone.
+``stst-shutdown`` unmounts the other stacks managed by mount before
+``localmount`` does, so that their commit happens. It leaves the root
+stack alone. Enable it in ``stst.mode=maint`` (see above) and start it::
+
+   rc-update add stst-shutdown boot
+   rc-service stst-shutdown start
+
+OpenRC stops only started services at shutdown; a service that was only
+added to a runlevel is skipped until the next boot.
 
 
 Reserved names

@@ -156,8 +156,10 @@ systems, without commit. The service ``stst-shutdown`` unmounts them the
 stst way before, innermost first::
 
    rc-update add stst-shutdown boot
+   rc-service stst-shutdown start
 
-It handles stacks managed by mount only; a stack managed by OpenRC is
+OpenRC stops only started services at shutdown, so start it once after
+adding it. It handles stacks managed by mount only; a stack managed by OpenRC is
 unmounted by its own service, the root stack is left to ``mount-ro``. If a
 stack is still in use at that point (a login, for example), the commit is
 refused and reported.

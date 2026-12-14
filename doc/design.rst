@@ -1391,6 +1391,15 @@ Ohne ``stst.root=`` bzw. ohne ausreichende Parameter
    Wie ``stst=off``. Bewusst einfach gehalten; die Benutzerdokumentation
    beschreibt das Verhalten.
 
+Die ``fstab`` beschreibt das Root-Gerät so, wie es ohne stst gemountet
+ist (Wartung, ``stst=off``, Rückfall). Dieser Stand ist die Referenz zum
+„nach Hause humpeln“; der aktive Stapel ist eine Schicht darüber, definiert
+allein durch die Kernel-Kommandozeile. Eine stst-Zeile für ``/`` gehört
+nicht in die ``fstab``. ``stst-init`` prüft das nicht; der Hinweis steht
+in der Benutzerdokumentation. Bei aktivem Stapel remountet OpenRC ``/``
+gemäß ``fstab`` beschreibbar; das trifft das Overlay, der Superblock der
+unteren Schicht bleibt ``ro`` (am RPi geprüft).
+
 Fernziel: Änderungen am Root-Dateisystem „offline“, also in der Phase
 von ``stst-init`` vor dem Overlay, ohne separates Boot-Medium, etwa eine
 Shell oder ein Hook an dieser Stelle.
@@ -1535,7 +1544,9 @@ Absturz während des Checkpoints oder Folds:
 Dateisystem-Prüfung der unteren Schicht
 ---------------------------------------
 
-Geplant. Mit aktivem stst prüft niemand mehr das Root-Dateisystem: Der
+Zurückgestellt, bis allgemein geklärt ist, wie eine Prüfung vor dem
+Stapelbau umgesetzt wird; die Befunde und der Entwurf bleiben hier
+festgehalten. Mit aktivem stst prüft niemand mehr das Root-Dateisystem: Der
 ``fsck``-Dienst von OpenRC läuft erst nach dem Wechsel, und der Fold
 schreibt künftig genau auf dieses Dateisystem. ``stst-init`` soll es
 deshalb vor der Nutzung prüfen.
@@ -1794,13 +1805,9 @@ Nacharbeiten aus den Tests am RPi:
   (Stopp-Reihenfolge ist die Umkehrung der Start-Reihenfolge), zu prüfen.
 * ``stst-shutdown`` gibt in ``stop`` immer eine Zeile aus, auch ohne
   Arbeit; dann ist im Konsolen-Mitschnitt sichtbar, dass er lief.
-* Benutzerdokumentation: Nach ``rc-update add stst-shutdown boot`` den
-  Dienst auch starten (``rc-service stst-shutdown start``); OpenRC stoppt
-  beim Herunterfahren nur laufende Dienste.
-* Benutzerdokumentation (``rootfs.rst``, Betriebsarten): Bei aktivem
-  Root-Stapel gehen alle Konfigurationsänderungen beim Neustart verloren,
-  auch ``rc-update``, denn der Runlevel-Symlink liegt im Upper.
-  Einrichten im Wartungsmodus.
+* Benutzerdokumentation (erledigt): Nach ``rc-update add stst-shutdown
+  boot`` den Dienst auch starten; bei aktivem Root-Stapel gehen
+  Konfigurationsänderungen beim Neustart verloren; ``fstab``.
 * ``stst info`` bei Stores ohne Generationen (``plain``): statt leerer
   Zeiger- und Generationszeilen ``generation  plain (in place)``.
 * Kosmetik: Beim Mount über ``localmount`` (``mount -a``) zerreißen die
@@ -1808,8 +1815,8 @@ Nacharbeiten aus den Tests am RPi:
   filesystems ...“ von OpenRC. Kompaktere Ausgabe, wenn der Helper aus
   einem OpenRC-Dienst heraus läuft (``RC_SVCNAME`` gesetzt), oder
   Ausgabe über ``eindent``; später.
-* Prüfung der unteren Schicht, siehe `Dateisystem-Prüfung der unteren
-  Schicht`_.
+* Prüfung der unteren Schicht (zurückgestellt), siehe
+  `Dateisystem-Prüfung der unteren Schicht`_.
 
 Root-Commit
 -----------
@@ -1912,11 +1919,10 @@ Offene Punkte und zu verifizierende Annahmen
   ``stst-init``? (``init=`` reicht das Initramfs durch, am RPi geprüft.)
 * Root-Commit beim Shutdown: Reihenfolge ``killprocs``, ``savecache``
   und ``mount-ro`` im OpenRC-Shutdown-Runlevel auf Alpine und Gentoo.
-* Exit-Codes von ``fsck.f2fs`` (repariert, Fehler bleiben) und wie das
-  Kennzeichen „needs fsck“ von außen zu lesen ist.
-* Der ``fsck``-Dienst von OpenRC bei aktivem Root-Stapel: Er prüft das
-  Root-Gerät aus der ``fstab`` und scheitert bei f2fs wie oben. Empfehlung
-  ``fs_passno`` 0 für ``/``, wenn ``stst-init`` prüft?
+* Mit der Prüfung vor dem Stapelbau (zurückgestellt): Exit-Codes von
+  ``fsck.f2fs``, Kennzeichen „needs fsck“, und warum der ``fsck``-Dienst
+  von OpenRC bei aktivem Root-Stapel nicht scheitert (das Root-Gerät
+  hängt dann unter ``/.stst-mnt/lower``, nicht unter ``/``).
 * Übernimmt ``mksquashfs`` Whiteouts (Character Device 0/0) und
   ``trusted.overlay.opaque`` unverändert? Wertet OverlayFS beides aus
   einer SquashFS-Schicht korrekt aus?
