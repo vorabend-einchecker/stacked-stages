@@ -210,12 +210,20 @@ fi
 # from the start.
 rtScript=
 mount -o remount,rw "$rtFake" && echo stale >"$rtFake/.stst-delta.00007.part"
-STST_FAULT=foldEntry rtBoot 'stst.root=store=plain' crash
+# Exported explicitly: busybox ash 1.31 does not pass assignments in
+# front of a function call on to child processes.
+export STST_FAULT=foldEntry
+rtBoot 'stst.root=store=plain' crash
+unset STST_FAULT
 assertEq '00001 ' "$(rtDeltas)" "crash: delta kept"
 
 # Failing fold: the stack runs with the delta as layer above the partly
 # folded root file system.
-if STST_FAULT_FAIL=foldEntry rtBoot 'stst.root=store=plain'; then
+export STST_FAULT_FAIL=foldEntry
+rtBoot 'stst.root=store=plain'
+rtOk=$?
+unset STST_FAULT_FAIL
+if [ $rtOk -eq 0 ]; then
 	rtConsole 'Pending deltas as lower layers' "failed fold"
 	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "failed fold: stack"
 	grep -q '/.stst-mnt/.stst-delta.00001 ' "$rtRes/mountinfo" || testFail "failed fold: delta layer"
