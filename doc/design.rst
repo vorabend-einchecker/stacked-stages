@@ -1532,6 +1532,50 @@ Absturz während des Checkpoints oder Folds:
 | Fold, nach dem Löschen eines Deltas | dieses Delta vollständig gefaltet   | Fold der übrigen Deltas                         |
 +-------------------------------------+-------------------------------------+-------------------------------------------------+
 
+Dateisystem-Prüfung der unteren Schicht
+---------------------------------------
+
+Geplant. Mit aktivem stst prüft niemand mehr das Root-Dateisystem: Der
+``fsck``-Dienst von OpenRC läuft erst nach dem Wechsel, und der Fold
+schreibt künftig genau auf dieses Dateisystem. ``stst-init`` soll es
+deshalb vor der Nutzung prüfen.
+
+Befunde am RPi (f2fs auf LVM):
+
+* ``fsck.f2fs -f`` prüft ein read-only gemountetes Dateisystem (in der
+  Notfall-Shell von ``stst.onerror=shell`` geprüft).
+* Der ``fsck``-Dienst von OpenRC scheitert dagegen im Preen-Modus
+  (``-p``) auf dem read-only gemounteten Root: „Mounted device!“, „Check
+  FS only on RO mounted device“, „Failed to open the device!“,
+  „Operational error“.
+* Ein beschreibbar gemountetes Dateisystem wird nie geprüft; das richtet
+  Schaden an.
+
+Ablauf: in ``stst-init`` nach dem Remount auf ``ro`` und vor dem Fold.
+Hat die Prüfung repariert, ist der Zustand des Kernels (Caches des noch
+gemounteten Dateisystems) veraltet; dann Neustart, wie bei ``e2fsck`` auf
+dem Root üblich. Der nächste Lauf findet ein sauberes Dateisystem, eine
+Schleife entsteht nicht.
+
+Optionen in ``stst.root=`` (Entwurf):
+
+``fsck=auto|force|off``
+   ``auto`` prüft nur, wenn das Dateisystem es verlangt (bei f2fs das
+   Kennzeichen „needs fsck“; wie es sich von außen lesen lässt, ist zu
+   klären), ``force`` immer.
+``fsck.opts=<liste>``
+   Optionen für ``fsck.<typ>``, z. B. ``-f``; Listenwerte mit ``|``.
+   Alternativ das ganze Kommando; noch zu diskutieren.
+
+Fehlerverhalten (nicht reparierbar): ``stst.onerror``.
+
+Gemeinsame Grundlage, später: eine frühe Phase mit ausgehängtem Root.
+``stst-init`` kopiert busybox, ``fsck.<typ>`` und Bibliotheken auf einen
+tmpfs, wechselt per ``pivot_root`` dorthin, hängt das Root-Gerät aus,
+arbeitet und kehrt zurück. Dieselbe Phase dient der Prüfung ohne Mount,
+dem Fold und dem Fernziel „Offline-Änderung“ (siehe `Betriebsarten`_).
+Die Prüfung auf dem read-only Mount ist der einfache erste Schritt.
+
 Verkettung zum ursprünglichen Init
 ----------------------------------
 
@@ -1741,6 +1785,32 @@ Folgt auf das Fundament, nutzt dieselbe Bibliothek.
   ``originit``) und Fehlerpolitik. Läuft mit und ohne Initramfs.
 * Root zunächst ohne Commit: flüchtig, Wartung per ``stst.mode=maint``.
 
+Nacharbeiten aus den Tests am RPi:
+
+* ``stst-shutdown`` wird zu früh gestoppt: Es hat nur ``need
+  localmount``, daher stoppt OpenRC es vor ``dropbear``, ``crond``,
+  ``syslog`` usw., die noch schreiben können. Es soll so spät wie möglich
+  stoppen, direkt vor ``localmount``; Ansatz ``before *`` in ``depend``
+  (Stopp-Reihenfolge ist die Umkehrung der Start-Reihenfolge), zu prüfen.
+* ``stst-shutdown`` gibt in ``stop`` immer eine Zeile aus, auch ohne
+  Arbeit; dann ist im Konsolen-Mitschnitt sichtbar, dass er lief.
+* Benutzerdokumentation: Nach ``rc-update add stst-shutdown boot`` den
+  Dienst auch starten (``rc-service stst-shutdown start``); OpenRC stoppt
+  beim Herunterfahren nur laufende Dienste.
+* Benutzerdokumentation (``rootfs.rst``, Betriebsarten): Bei aktivem
+  Root-Stapel gehen alle Konfigurationsänderungen beim Neustart verloren,
+  auch ``rc-update``, denn der Runlevel-Symlink liegt im Upper.
+  Einrichten im Wartungsmodus.
+* ``stst info`` bei Stores ohne Generationen (``plain``): statt leerer
+  Zeiger- und Generationszeilen ``generation  plain (in place)``.
+* Kosmetik: Beim Mount über ``localmount`` (``mount -a``) zerreißen die
+  schrittweisen Meldungen von ``mount.stst`` die Zeile „Mounting local
+  filesystems ...“ von OpenRC. Kompaktere Ausgabe, wenn der Helper aus
+  einem OpenRC-Dienst heraus läuft (``RC_SVCNAME`` gesetzt), oder
+  Ausgabe über ``eindent``; später.
+* Prüfung der unteren Schicht, siehe `Dateisystem-Prüfung der unteren
+  Schicht`_.
+
 Root-Commit
 -----------
 
@@ -1842,14 +1912,19 @@ Offene Punkte und zu verifizierende Annahmen
   ``stst-init``? (``init=`` reicht das Initramfs durch, am RPi geprüft.)
 * Root-Commit beim Shutdown: Reihenfolge ``killprocs``, ``savecache``
   und ``mount-ro`` im OpenRC-Shutdown-Runlevel auf Alpine und Gentoo.
+* Exit-Codes von ``fsck.f2fs`` (repariert, Fehler bleiben) und wie das
+  Kennzeichen „needs fsck“ von außen zu lesen ist.
+* Der ``fsck``-Dienst von OpenRC bei aktivem Root-Stapel: Er prüft das
+  Root-Gerät aus der ``fstab`` und scheitert bei f2fs wie oben. Empfehlung
+  ``fs_passno`` 0 für ``/``, wenn ``stst-init`` prüft?
 * Übernimmt ``mksquashfs`` Whiteouts (Character Device 0/0) und
   ``trusted.overlay.opaque`` unverändert? Wertet OverlayFS beides aus
   einer SquashFS-Schicht korrekt aus?
-* Hängt ``localmount`` beim Herunterfahren ``/.stst-mnt/lower`` und
-  ``/.stst-mnt/rw`` aus, und gelingt das ohne ``EBUSY`` (OverlayFS hält
-  private Kopien seiner Schicht-Mounts)? Sonst ruft ``do_unmount``
-  ``fuser -k -m`` auf. Unabhängig davon: ``/.stst-mnt`` über
-  ``no_umounts`` ausnehmen.
+* Geklärt am RPi: ``localmount`` hängt beim Herunterfahren
+  ``/.stst-mnt/lower`` und ``/.stst-mnt/rw`` ohne ``EBUSY`` aus, also ohne
+  ``fuser -k``. Für den Checkpoint muss ``/.stst-mnt`` trotzdem über
+  ``no_umounts`` ausgenommen werden, sonst ist der Upper nicht mehr
+  erreichbar.
 * busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
   der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
   weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper
