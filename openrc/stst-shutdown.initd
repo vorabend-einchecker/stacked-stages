@@ -21,9 +21,13 @@
 
 description="Unmount the stacks managed by mount at shutdown, with commit according to their settings"
 
+# before *: OpenRC stops services in the reverse order of their start, so
+# this service stops after all others that do not need it, as late as
+# possible before localmount.
 depend() {
 	need localmount
 	after modules
+	before '*'
 }
 
 STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
@@ -67,6 +71,8 @@ stop() {
 	esac
 	ststProg=$RC_SVCNAME
 	coreMsgInit
+	einfo "Unmounting the stacks managed by mount"
+	eindent
 	rc=0
 	for target in $(ststShutdownList | tr ' ' :); do
 		name=${target##*:}
@@ -79,5 +85,6 @@ stop() {
 		[ "$STST_MANAGED_BY" = mount ] || continue
 		stackSetup && stackUmount || rc=1
 	done
+	eoutdent
 	return $rc
 }
