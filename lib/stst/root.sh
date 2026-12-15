@@ -220,8 +220,27 @@ rootFoldUmount() {
 	umount "$rootMnt" 2>/dev/null
 }
 
+# rootFoldChecksum <fold.checksum>: compare file contents in this fold?
+# auto: if a pending delta was asked for by a signal file (marker
+# /.stst-delta.<seq>.checksum, written by the checkpoint).
+rootFoldChecksum() {
+	local d
+	case $1 in
+	on) return 0 ;;
+	off) return 1 ;;
+	esac
+	for d in $(rootDeltas /); do
+		[ -e "$d.checksum" ] && return 0
+	done
+	return 1
+}
+
 rootFoldRun() {
-	deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp" || return 1
+	if [ -n "$rootFoldSum" ]; then
+		deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp" --checksum
+	else
+		deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp"
+	fi || return 1
 	faultPoint foldDone
 	if [ "${STST_FAULT_FAIL:-}" = fold ]; then
 		eerror "Fault injected: fold fails"
@@ -230,11 +249,11 @@ rootFoldRun() {
 	sync
 }
 
-# rootFold: fold all pending deltas into the root file system in one pass,
-# before the stack is assembled. Leaves / in its original ro/rw state.
-# Exit code 1 if the fold failed; the deltas stay.
+# rootFold <fold.checksum>: fold all pending deltas into the root file
+# system in one pass, before the stack is assembled. Leaves / in its
+# original ro/rw state. Exit code 1 if the fold failed; the deltas stay.
 rootFold() {
-	local d wasRw rc
+	local d m wasRw rc
 	if [ -z "$(rootDeltas /)" ] && [ ! -d /.stst-tmp ] &&
 		! ls /.stst-delta.*.part >/dev/null 2>&1; then
 		return 0
@@ -247,6 +266,14 @@ rootFold() {
 	fi
 	rm -f /.stst-delta.*.part
 	rm -rf /.stst-tmp
+	for m in /.stst-delta.*.checksum; do
+		[ -e "$m" ] && [ ! -e "${m%.checksum}" ] && rm -f "$m"
+	done
+	rootFoldSum=
+	if rootFoldChecksum "$1"; then
+		rootFoldSum=1
+		einfo "Comparing file contents (fold.checksum=$1), reading the whole root file system"
+	fi
 	rc=0
 	if [ -n "$(rootDeltas /)" ]; then
 		if mkdir /.stst-tmp && rootMkMnt &&
@@ -255,7 +282,7 @@ rootFold() {
 				rootFoldRun; then
 			rootFoldUmount
 			for d in $(rootDeltas /); do
-				rm -f "$d"
+				rm -f "$d" "$d.checksum"
 			done
 			rm -rf /.stst-tmp
 		else
@@ -314,13 +341,16 @@ rootCheckpointSteps() {
 	part=$stackLower/.stst-delta.$seq.part
 	rootStep "Remounting $stackLower read-write" mount -n -o remount,rw "$stackLower" ||
 		return 1
+	# A commit forced by a signal file gets a fold with content comparison
+	# (fold.checksum=auto); the marker comes before the delta.
 	# shellcheck disable=SC2046
 	rootStep "Writing delta $seq" deltaBuild "$upper" "$part" $(rootExcluded "$upper") &&
+		{ [ -z "$stackCommitSignal" ] || : >"$stackLower/.stst-delta.$seq.checksum"; } &&
 		sync && faultPoint checkpointRename &&
 		rootStep "Sealing delta $seq" mv -f "$part" "$stackLower/.stst-delta.$seq" &&
 		sync
 	rc=$?
-	[ $rc -eq 0 ] || rm -f "$part"
+	[ $rc -eq 0 ] || rm -f "$part" "$stackLower/.stst-delta.$seq.checksum"
 	rootStep "Remounting $stackLower read-only" mount -n -o remount,ro "$stackLower" ||
 		rc=1
 	return $rc
@@ -334,6 +364,8 @@ rootDidRo=
 rootBound=
 rootMovedParts=
 rootRunMounted=
+# Fold with content comparison (rsync --checksum).
+rootFoldSum=
 # Deltas stacked as lower layers after a failed fold: mount points below
 # the assembly area, newest first.
 rootDeltaLayers=
@@ -486,13 +518,17 @@ rootDeltaLayersStep() {
 		rootDeltaLayersMount
 }
 
-rootAssemble() {
+# rootConfig <options>: configuration of the root stack.
+rootConfig() {
 	case ,$1, in
 	*,name=*) ;;
 	*) set -- "name=root,$1" ;;
 	esac
-	configParse / / "$1,lower=$rootMnt/lower,upper.path=$rootMnt/rw" &&
-		stackSetup || return 1
+	configParse / / "$1,lower=$rootMnt/lower,upper.path=$rootMnt/rw"
+}
+
+rootAssemble() {
+	rootConfig "$1" && stackSetup || return 1
 	STST_MANAGED_BY=stst-init
 	STST_DEFINED_BY='kernel cmdline'
 	if [ "$storePlugin" != plain ] || [ "$upperPlugin" != tmpfs ]; then
@@ -553,7 +589,7 @@ rootFail() {
 
 # rootMain [<arguments of init>...]
 rootMain() {
-	local procOwn init onerror opts why
+	local procOwn init onerror opts why sum
 	: "${PATH:=/sbin:/bin:/usr/sbin:/usr/bin}"
 	procOwn=
 	if [ ! -r /proc/self/mountinfo ]; then
@@ -574,10 +610,17 @@ rootMain() {
 		exec "$init" "$@"
 	fi
 
+	opts=$(rootParam stst.root)
 	if [ -n "$(rootDeltas /)" ] || [ -d /.stst-tmp ]; then
+		# Invalid options are reported by the assembly; the fold then
+		# takes the default.
+		sum=auto
+		if rootConfig "$opts" >/dev/null 2>&1; then
+			sum=$(coreOptValue fold.checksum)
+		fi
 		einfo "Folding pending deltas into the root file system"
 		eindent
-		rootFold
+		rootFold "$sum"
 		eoutdent
 	fi
 
@@ -588,7 +631,6 @@ rootMain() {
 		exec "$init" "$@"
 	fi
 
-	opts=$(rootParam stst.root)
 	onerror=$(rootParam stst.onerror) || onerror=init
 	einfo "Assembling root stack ($opts)"
 	eindent

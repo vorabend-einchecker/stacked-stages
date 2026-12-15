@@ -69,6 +69,13 @@ stackSetup() {
 	fi
 	# Format of the deltas of the root stack (checkpoint); squashfs only so
 	# far, a directory format may follow.
+	case ${STST_FOLD_CHECKSUM:-$ststDef_fold_checksum} in
+	auto | on | off) ;;
+	*)
+		eerror "Invalid fold.checksum value: '$STST_FOLD_CHECKSUM' (auto, on, off)"
+		return 1
+		;;
+	esac
 	case ${STST_DELTA_FORMAT:-$ststDef_delta_format} in
 	squashfs) ;;
 	*)
@@ -409,11 +416,16 @@ stackSignalsRemoveOnce() {
 }
 
 # stackWantsCommit: commit when unmounting?
+# stackWantsCommit: commit at unmount/shutdown? stackCommitSignal is set
+# when a signal file asked for it (the root checkpoint marks such a delta
+# for a fold with content comparison, fold.checksum=auto).
 stackWantsCommit() {
 	local f
+	stackCommitSignal=
 	for f in .stst-commit-once .stst-commit-always; do
 		if stackSignalValid "${stackTarget%/}/$f"; then
 			einfo "Commit requested by ${stackTarget%/}/$f"
+			stackCommitSignal=1
 			return 0
 		fi
 	done

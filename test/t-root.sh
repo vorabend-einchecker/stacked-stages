@@ -124,7 +124,10 @@ rtConsole() {
 
 # rtDeltas: deltas in the fake root, by number.
 rtDeltas() {
-	(cd "$rtFake" && for f in .stst-delta.*; do [ -e "$f" ] && printf '%s ' "${f#.stst-delta.}"; done)
+	(cd "$rtFake" && for f in .stst-delta.*; do
+		case $f in *.checksum) continue ;; esac
+		[ -e "$f" ] && printf '%s ' "${f#.stst-delta.}"
+	done)
 }
 
 rtFresh
@@ -163,8 +166,14 @@ rtCheckpoint='RC_SVCNAME=stst-checkpoint RC_GOINGDOWN=YES sh -c ". /src/openrc/s
 rtFresh
 echo gone >"$rtFake/etc/gone"
 echo old >"$rtFake/etc/changed"
+# Changed later with the same size and time: only a fold with content
+# comparison (fold.checksum) takes them over.
+echo 1111 >"$rtFake/etc/quiet"
+echo 1111 >"$rtFake/etc/loud"
+touch -d '2020-01-01 00:00:00' "$rtFake/etc/quiet" "$rtFake/etc/loud"
+rtSame='echo 2222 >/etc/FILE; touch -d "2020-01-01 00:00:00" /etc/FILE'
 
-rtScript="echo new >/etc/new; echo changed >/etc/changed; rm /etc/gone; mkdir -p /var/x; $rtCheckpoint"
+rtScript="echo new >/etc/new; echo changed >/etc/changed; rm /etc/gone; mkdir -p /var/x; $(echo "$rtSame" | sed 's/FILE/quiet/g'); $rtCheckpoint"
 if rtBoot 'stst.root=store=plain,commit=shutdown'; then
 	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "checkpoint: service"
 	assertEq '00001 ' "$(rtDeltas)" "checkpoint: delta written"
@@ -172,6 +181,8 @@ if rtBoot 'stst.root=store=plain,commit=shutdown'; then
 	[ -e "$rtFake/etc/gone" ] || testFail "checkpoint: removed from the root file system"
 	unsquashfs -l "$rtFake/.stst-delta.00001" | grep -q 'stst-mnt' &&
 		testFail "checkpoint: /.stst-mnt in the delta"
+	[ -e "$rtFake/.stst-delta.00001.checksum" ] &&
+		testFail "checkpoint: content comparison marked without signal file"
 fi
 
 # Fold at the next boot, with the root mounted read-only by the kernel;
@@ -187,6 +198,8 @@ if rtBoot 'ro stst.root=store=plain'; then
 	assertEq '' "$(rtDeltas)" "fold: delta removed, no new checkpoint"
 	[ -e "$rtFake/.stst-tmp" ] && testFail "fold: /.stst-tmp left"
 	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "no checkpoint: service"
+	assertEq 1111 "$(cat "$rtFake/etc/quiet")" "fold: same size and time not taken over (quick check)"
+	grep -q 'Comparing file contents' "$rtRes/console" && testFail "fold: content comparison without signal"
 fi
 
 # Without no_umounts, localmount has unmounted the upper at shutdown: the
@@ -199,11 +212,13 @@ if rtBoot 'stst.root=store=plain,commit=shutdown'; then
 fi
 
 # A commit signal instead of commit=shutdown; the -once file stays out.
-rtScript="echo signal >/etc/signal; touch /.stst-commit-once; $rtCheckpoint"
+rtScript="echo signal >/etc/signal; $(echo "$rtSame" | sed 's/FILE/loud/g'); touch /.stst-commit-once; $rtCheckpoint"
 if rtBoot 'stst.root=store=plain'; then
 	assertEq '00001 ' "$(rtDeltas)" "signal: delta written"
 	unsquashfs -l "$rtFake/.stst-delta.00001" | grep -q 'commit-once' &&
 		testFail "signal: -once file in the delta"
+	[ -e "$rtFake/.stst-delta.00001.checksum" ] ||
+		testFail "signal: delta not marked for content comparison"
 fi
 
 # Crash after rsync, before the delta is deleted: the delta stays, the
@@ -239,9 +254,12 @@ fi
 # Maintenance folds first, then runs without the stack.
 if rtBoot 'stst.mode=maint stst.root=store=plain'; then
 	rtConsole 'Folding .stst-delta.00001' "maint: fold"
+	rtConsole 'Comparing file contents (fold.checksum=auto)' "maint: content comparison"
+	assertEq 2222 "$(cat "$rtFake/etc/loud")" "maint: same size and time taken over with content comparison"
 	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "maint: original root"
 	assertEq signal "$(cat "$rtFake/etc/signal" 2>/dev/null)" "maint: folded"
 	assertEq '' "$(rtDeltas)" "maint: delta and .part removed"
+	[ -e "$rtFake/.stst-delta.00001.checksum" ] && testFail "maint: marker left"
 	[ -e "$rtFake/.stst-commit-once" ] && testFail "maint: -once file folded"
 fi
 
