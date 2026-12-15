@@ -416,16 +416,11 @@ stackSignalsRemoveOnce() {
 }
 
 # stackWantsCommit: commit when unmounting?
-# stackWantsCommit: commit at unmount/shutdown? stackCommitSignal is set
-# when a signal file asked for it (the root checkpoint marks such a delta
-# for a fold with content comparison, fold.checksum=auto).
 stackWantsCommit() {
 	local f
-	stackCommitSignal=
 	for f in .stst-commit-once .stst-commit-always; do
 		if stackSignalValid "${stackTarget%/}/$f"; then
 			einfo "Commit requested by ${stackTarget%/}/$f"
-			stackCommitSignal=1
 			return 0
 		fi
 	done
@@ -653,6 +648,8 @@ stackInfo() {
 	# generation files: the tree is changed in place.
 	if [ "$(storeCall caps)" = inplace ]; then
 		stackPrint generation "plain (in place)"
+		# Checkpoint requested with stst commit (once or force).
+		[ -r "$stackRun/commit" ] && stackPrint requested "$(cat "$stackRun/commit")"
 		# Deltas of the root stack waiting for the fold at the next boot.
 		stackPrint deltas "$(for g in "$stackLower"/.stst-delta.[0-9]*; do
 			[ -f "$g" ] && printf '%s ' "${g##*.}"

@@ -221,7 +221,7 @@ rootFoldUmount() {
 }
 
 # rootFoldChecksum <fold.checksum>: compare file contents in this fold?
-# auto: if a pending delta was asked for by a signal file (marker
+# auto: if a pending delta comes from stst commit --force (marker
 # /.stst-delta.<seq>.checksum, written by the checkpoint).
 rootFoldChecksum() {
 	local d
@@ -301,6 +301,23 @@ rootFold() {
 	return $rc
 }
 
+# rootRequest <once|force>: stst commit on the root stack. The commit
+# cannot run while the system runs; it is requested for the next shutdown
+# in the runtime area (gone with a power loss, like the changes). force
+# also commits without changes and makes the fold compare contents; a
+# request is never lowered from force to once.
+rootRequest() {
+	local f v
+	f=$stackRun/commit
+	v=$1
+	[ "$(cat "$f" 2>/dev/null)" = force ] && v=force
+	printf '%s\n' "$v" >"$f.new" && mv -f "$f.new" "$f" || return 1
+	einfo "Checkpoint requested for the next shutdown ($v)"
+	if [ ! -e /etc/runlevels/shutdown/stst-checkpoint ]; then
+		ewarn "stst-checkpoint is not in the shutdown runlevel; nobody will carry out the request"
+	fi
+}
+
 # rootCheckpoint: save the upper of the mounted root stack as next delta
 # on the root file system (service stst-checkpoint, after killprocs).
 rootCheckpoint() {
@@ -319,7 +336,7 @@ rootCheckpoint() {
 }
 
 rootCheckpointSteps() {
-	local upper seq part rc
+	local upper seq part rc force
 	upper=$stackUpperPath/upper
 	if ! coreIsMountType "$stackUpperPath" tmpfs || [ ! -d "$upper" ] ||
 		[ -z "$(coreMountsAt "$stackLower")" ]; then
@@ -327,30 +344,49 @@ rootCheckpointSteps() {
 		eerror "Exclude them from unmounting: no_umounts=\"/.stst-mnt|/.stst-mnt/.*\" in /etc/conf.d/localmount"
 		return 1
 	fi
-	if ! stackWantsCommit; then
-		einfo "No checkpoint (commit=${STST_COMMIT:-$ststDef_commit})"
-		stackSignalsRemoveOnce
-		return 0
-	fi
+	# A request with stst commit wins over everything, like a commit
+	# signal file over a nocommit one.
+	force=
+	case $(cat "$stackRun/commit" 2>/dev/null) in
+	force)
+		einfo "Checkpoint forced by stst commit --force"
+		force=1
+		;;
+	once) einfo "Checkpoint requested by stst commit" ;;
+	*)
+		if ! stackWantsCommit; then
+			einfo "No checkpoint (commit=${STST_COMMIT:-$ststDef_commit})"
+			stackSignalsRemoveOnce
+			return 0
+		fi
+		;;
+	esac
 	stackSignalsRemoveOnce
 	if ! rootUpperChanged "$upper"; then
-		einfo "No changes in the upper stage, no checkpoint"
-		return 0
+		if [ -z "$force" ]; then
+			einfo "No changes in the upper stage, no checkpoint"
+			return 0
+		fi
+		einfo "No changes: the forced checkpoint is empty, the fold will only compare"
 	fi
 	seq=$(rootDeltaNext "$stackLower")
 	part=$stackLower/.stst-delta.$seq.part
 	rootStep "Remounting $stackLower read-write" mount -n -o remount,rw "$stackLower" ||
 		return 1
-	# A commit forced by a signal file gets a fold with content comparison
+	# A forced commit gets a fold with content comparison
 	# (fold.checksum=auto); the marker comes before the delta.
 	# shellcheck disable=SC2046
 	rootStep "Writing delta $seq" deltaBuild "$upper" "$part" $(rootExcluded "$upper") &&
-		{ [ -z "$stackCommitSignal" ] || : >"$stackLower/.stst-delta.$seq.checksum"; } &&
+		{ [ -z "$force" ] || : >"$stackLower/.stst-delta.$seq.checksum"; } &&
 		sync && faultPoint checkpointRename &&
 		rootStep "Sealing delta $seq" mv -f "$part" "$stackLower/.stst-delta.$seq" &&
 		sync
 	rc=$?
-	[ $rc -eq 0 ] || rm -f "$part" "$stackLower/.stst-delta.$seq.checksum"
+	if [ $rc -eq 0 ]; then
+		rm -f "$stackRun/commit"
+	else
+		rm -f "$part" "$stackLower/.stst-delta.$seq.checksum"
+	fi
 	rootStep "Remounting $stackLower read-only" mount -n -o remount,ro "$stackLower" ||
 		rc=1
 	return $rc

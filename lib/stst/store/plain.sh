@@ -34,7 +34,7 @@ store_plain_genFile() {
 
 store_plain_genBuild() {
 	eerror "A plain store is not committed while it runs: the root stack saves a checkpoint at shutdown"
-	eerror "(commit=shutdown or /.stst-commit-once) and folds it at the next boot"
+	eerror "(commit=shutdown, stst commit / or /.stst-commit-once) and folds it at the next boot"
 	return 1
 }
 
