@@ -189,26 +189,50 @@ rootUpperChanged() {
 	return 1
 }
 
-# rootFoldOne <delta>: fold one delta into /. The delta is deleted only
-# after it is folded completely.
-rootFoldOne() {
-	local name
-	name=${1##*/}
-	if ! mount -n -t squashfs -o loop,ro "$1" "$rootMnt/d"; then
-		eerror "Cannot mount $name"
-		return 1
-	fi
-	if ! deltaApply "$rootMnt/d" / /.stst-tmp; then
-		umount "$rootMnt/d"
+# rootFoldView: mount everything for the fold below the assembly area:
+# w (the root file system without submounts, writable), the deltas, and
+# view (OverlayFS, read-only: deltas over w).
+rootFoldView() {
+	local d mp lowers
+	mount -n -t tmpfs -o mode=0700,size=1m stst-fold "$rootMnt" &&
+		mkdir "$rootMnt/w" "$rootMnt/view" &&
+		mount -n --bind / "$rootMnt/w" || return 1
+	lowers=
+	for d in $(rootDeltas /); do
+		mp=$rootMnt/${d##*/}
+		if ! mkdir "$mp" || ! mount -n -t squashfs -o loop,ro "$d" "$mp"; then
+			eerror "Cannot mount ${d##*/}"
+			return 1
+		fi
+		lowers=$mp:$lowers
+	done
+	mount -n -t overlay -o "ro,lowerdir=$lowers$rootMnt/w" stst-fold "$rootMnt/view"
+}
+
+# rootFoldUmount: unmount what rootFoldView mounted.
+rootFoldUmount() {
+	local d
+	umount "$rootMnt/view" 2>/dev/null
+	for d in $(rootDeltas /); do
+		umount "$rootMnt/${d##*/}" 2>/dev/null
+	done
+	umount "$rootMnt/w" 2>/dev/null
+	umount "$rootMnt" 2>/dev/null
+}
+
+rootFoldRun() {
+	deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp" || return 1
+	faultPoint foldDone
+	if [ "${STST_FAULT_FAIL:-}" = fold ]; then
+		eerror "Fault injected: fold fails"
 		return 1
 	fi
 	sync
-	umount "$rootMnt/d" && rm -f "$1" && sync
 }
 
-# rootFold: fold all pending deltas into the root file system, before the
-# overlay is mounted. Leaves / in its original ro/rw state. Exit code 1 if
-# a fold failed; the remaining deltas stay (rootDeltas /).
+# rootFold: fold all pending deltas into the root file system in one pass,
+# before the stack is assembled. Leaves / in its original ro/rw state.
+# Exit code 1 if the fold failed; the deltas stay.
 rootFold() {
 	local d wasRw rc
 	if [ -z "$(rootDeltas /)" ] && [ ! -d /.stst-tmp ] &&
@@ -217,36 +241,35 @@ rootFold() {
 	fi
 	wasRw=
 	rootIsRw / && wasRw=1
-	rc=0
 	if [ -z "$wasRw" ]; then
 		rootStep "Remounting the root file system read-write for the fold" \
 			mount -n -o remount,rw / || return 1
 	fi
 	rm -f /.stst-delta.*.part
 	rm -rf /.stst-tmp
-	if ! mkdir /.stst-tmp || ! rootMkMnt ||
-		! mount -n -t tmpfs -o mode=0700,size=1m stst-fold "$rootMnt" ||
-		! mkdir "$rootMnt/d"; then
-		eerror "Cannot prepare the fold"
-		rc=1
+	rc=0
+	if [ -n "$(rootDeltas /)" ]; then
+		if mkdir /.stst-tmp && rootMkMnt &&
+			rootStep "Mounting the deltas over the root file system" rootFoldView &&
+			rootStep "Folding $(rootDeltas / | sed 's|.*/||' | tr '\n' ' ' | sed 's/ $//') into the root file system" \
+				rootFoldRun; then
+			rootFoldUmount
+			for d in $(rootDeltas /); do
+				rm -f "$d"
+			done
+			rm -rf /.stst-tmp
+		else
+			rootFoldUmount
+			rc=1
+		fi
 	fi
-	if [ $rc -eq 0 ]; then
-		for d in $(rootDeltas /); do
-			if ! rootStep "Folding ${d##*/} into the root file system" rootFoldOne "$d"; then
-				rc=1
-				break
-			fi
-		done
-		umount "$rootMnt"
-	fi
-	[ $rc -eq 0 ] && rm -rf /.stst-tmp
 	sync
 	if [ -z "$wasRw" ]; then
 		mount -n -o remount,ro / || ewarn "Cannot remount the root file system read-only"
 	fi
 	if [ $rc -ne 0 ]; then
 		rootLog "fold failed, pending: $(rootDeltas / | tr '\n' ' ')"
-		ewarn "Fold failed; the root file system is partly folded, the pending deltas stay"
+		ewarn "Fold failed; the root file system is partly folded, the deltas stay"
 	fi
 	return $rc
 }

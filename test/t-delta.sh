@@ -1,9 +1,10 @@
 # shellcheck shell=sh
 #
-# Deltas: checkpoint of a real OverlayFS upper as squashfs, fold into a
-# copy of the lower tree. The folded tree must equal the view OverlayFS
-# shows with the delta as layer over the old tree, also when the fold is
-# repeated and after a crash in the middle of it.
+# Deltas: checkpoint of a real OverlayFS upper as squashfs, fold into the
+# lower tree with rsync while the view (delta over the tree) is mounted,
+# as stst-init does. The folded tree must equal the view as it was before
+# the fold, the view must stay valid during the fold, and a repeated fold
+# and a fold after a partial one must give the same result.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -12,11 +13,11 @@ testLoadCore
 . "$STST_LIBDIR/delta.sh"
 
 testRequireRoot
-testRequire mksquashfs getfattr setfattr mkfifo mknod
+testRequire mksquashfs rsync getfattr setfattr mkfifo mknod
 dlDir=$(testTmpDir)
 mount -t tmpfs dltest "$dlDir" || exit 1
 cd "$dlDir" || exit 1
-mkdir lower1 lower2 up work merged dmnt view tmp1 tmp2
+mkdir lower1 lower2 up work merged dmnt view view1
 
 # dlLower <dir>: the old tree.
 dlLower() {
@@ -74,7 +75,7 @@ mount -t overlay -o lowerdir=dmnt:lower2 dlview view || testFail "view with delt
 dlList() {
 	(
 		cd "$1" || exit 1
-		find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+		find . -mindepth 1 ! -path './.stst-*' | LC_ALL=C sort | while IFS= read -r p; do
 			if [ -L "$p" ]; then
 				printf '%s L %s %s\n' "$p" "$(stat -c %u:%g "$p")" "$(readlink "$p")"
 				continue
@@ -92,39 +93,40 @@ dlList() {
 	)
 }
 dlList view >expected
-umount view
 
-assertStatus 0 "fold" deltaApply "$dlDir/dmnt" "$dlDir/lower2" "$dlDir/tmp2"
+# The fold as stst-init does it: the view stays mounted, rsync writes into
+# the tree below it.
+mkdir lower2/.stst-tmp
+assertStatus 0 "fold" deltaFold "$dlDir/view" "$dlDir/lower2" "$dlDir/lower2/.stst-tmp"
 dlList lower2 >folded
 if ! cmp -s expected folded; then
 	testFail "folded tree differs from the OverlayFS view"
 	diff expected folded >&2
 fi
+dlList view >after
+cmp -s expected after || testFail "the view changed during the fold"
 assertEq 2 "$(stat -c %h lower2/h1)" "hard link kept"
-assertEq '' "$(ls -A tmp2)" "temporary directory empty"
+assertEq '' "$(ls -A lower2/.stst-tmp)" "temporary directory empty"
 
-assertStatus 0 "fold again" deltaApply "$dlDir/dmnt" "$dlDir/lower2" "$dlDir/tmp2"
+assertStatus 0 "fold again" deltaFold "$dlDir/view" "$dlDir/lower2" "$dlDir/lower2/.stst-tmp"
 dlList lower2 >folded
 cmp -s expected folded || testFail "second fold changes the result"
+umount view
 
-# Crash in the middle of a fold, then the fold from the start.
-# shellcheck disable=SC2086
-assertStatus 99 "crash during the fold" env STST_FAULT=foldEntry STST_LIBDIR="$STST_LIBDIR" STST_FUNCTIONS=none $STST_SHELL -c \
-	". '$STST_LIBDIR/core.sh'; coreMsgInit; . '$STST_LIBDIR/delta.sh'; deltaApply '$dlDir/dmnt' '$dlDir/lower1' '$dlDir/tmp1'"
-dlList lower1 >crashed
-cmp -s expected crashed && testFail "crash did not happen in the middle"
-rm -rf tmp1/*
-assertStatus 0 "fold after the crash" deltaApply "$dlDir/dmnt" "$dlDir/lower1" "$dlDir/tmp1"
+# A partial fold (as after a crash), then the complete one.
+mount -t overlay -o ro,lowerdir=dmnt:lower1 dlview1 view1 || testFail "view over lower1"
+mkdir lower1/.stst-tmp
+assertStatus 0 "partial fold" deltaFold "$dlDir/view1" "$dlDir/lower1" "$dlDir/lower1/.stst-tmp" \
+	--exclude=/keep --exclude=/d
+dlList lower1 >partial
+cmp -s expected partial && testFail "partial fold was complete"
+assertStatus 0 "fold after the partial one" deltaFold "$dlDir/view1" "$dlDir/lower1" "$dlDir/lower1/.stst-tmp"
 dlList lower1 >folded
 if ! cmp -s expected folded; then
-	testFail "fold after a crash differs from the OverlayFS view"
+	testFail "fold after a partial one differs from the OverlayFS view"
 	diff expected folded >&2
 fi
-
-# A failing fold reports it.
-STST_FAULT_FAIL=foldEntry
-assertStatus 1 "failing fold" deltaApply "$dlDir/dmnt" "$dlDir/lower1" "$dlDir/tmp1"
-unset STST_FAULT_FAIL
+umount view1
 
 # Excluded names stay out of the delta.
 mkdir -p ex/.stst-mnt/lower ex/.stst-commit-always ex/etc
@@ -133,6 +135,7 @@ assertEq '.stst-commit-always etc' "$(unsquashfs -l ex.sqfs | sed -n 's|^squashf
 	"excluded names"
 
 cd /
-umount "$dlDir/dmnt" "$dlDir/up" 2>/dev/null
+umount "$dlDir/dmnt" 2>/dev/null
+umount "$dlDir/up" 2>/dev/null
 umount "$dlDir" 2>/dev/null
 testDone

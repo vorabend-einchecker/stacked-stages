@@ -206,20 +206,20 @@ if rtBoot 'stst.root=store=plain'; then
 		testFail "signal: -once file in the delta"
 fi
 
-# Crash in the middle of the fold: the delta stays, the next boot folds it
-# from the start.
+# Crash after rsync, before the delta is deleted: the delta stays, the
+# next boot folds it again.
 rtScript=
 mount -o remount,rw "$rtFake" && echo stale >"$rtFake/.stst-delta.00007.part"
 # Exported explicitly: busybox ash 1.31 does not pass assignments in
 # front of a function call on to child processes.
-export STST_FAULT=foldEntry
+export STST_FAULT=foldDone
 rtBoot 'stst.root=store=plain' crash
 unset STST_FAULT
 assertEq '00001 ' "$(rtDeltas)" "crash: delta kept"
 
-# Failing fold: the stack runs with the delta as layer above the partly
-# folded root file system.
-export STST_FAULT_FAIL=foldEntry
+# Failing fold: the stack runs with the delta as layer above the root
+# file system.
+export STST_FAULT_FAIL=fold
 rtBoot 'stst.root=store=plain'
 rtOk=$?
 unset STST_FAULT_FAIL
