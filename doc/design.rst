@@ -1439,8 +1439,8 @@ Namensraum
    ``/.stst-delta.<seq>.part``
       Delta im Entstehen; ``stst-init`` entfernt Reste.
    ``/.stst-tmp/``
-      Zwischendateien des Folds, auf demselben Dateisystem wie das Ziel,
-      damit ``rename`` atomar ersetzt. Liegt außerhalb der Sicht.
+      Zwischendateien von ``rsync`` beim Fold (``--temp-dir``), im selben
+      Mount wie das Ziel, damit ``rename`` ersetzt.
 
    Die Signaldateien ``/.stst-commit-once`` usw. liegen ebenfalls in
    diesem Namensraum, werden aber wie bei allen Stapeln behandelt.
@@ -1466,52 +1466,84 @@ Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
    die Änderungen der Sitzung gehen dann verloren wie ohne Commit.
 
 Fold (in ``stst-init``)
-   #. Reste ``/.stst-delta.*.part`` und den Inhalt von ``/.stst-tmp/``
-      entfernen.
-   #. Untere Schicht ``rw``.
-   #. Deltas in aufsteigender Reihenfolge, jedes vollständig:
+   Vorgabe: Der Fold bildet keine Overlay-Logik nach. OverlayFS zeigt den
+   beabsichtigten Stand, ``rsync`` in einer festen Konfiguration gleicht
+   die untere Schicht daran an. Der Fold geht über den ganzen Baum; dass
+   der Boot dafür Zeit braucht, ist ausdrücklich akzeptiert. ``rsync`` ist
+   ein notwendiger Begleiter wie ``mksquashfs``.
 
-      * Whiteout (Character Device 0/0): Pfad in der unteren Schicht
-        entfernen, auch Verzeichnisse samt Inhalt.
-      * Verzeichnis mit ``trusted.overlay.opaque=y``: Inhalt des
-        Verzeichnisses in der unteren Schicht entfernen, dann wie ein
-        gewöhnliches Verzeichnis behandeln.
-      * Gewöhnliches Verzeichnis: anlegen, falls es fehlt; Eigentümer,
-        Rechte, Zeiten und Xattrs übernehmen (ohne ``trusted.overlay.*``).
-      * Datei, Symlink, Gerätedatei: nach ``/.stst-tmp/`` schreiben, mit
-        Eigentümer, Rechten, Zeiten und Xattrs, dann per ``rename`` an
-        ihren Platz. Das ersetzt den Namen, nicht die Inode; harte Links
-        der unteren Schicht verhalten sich wie unter OverlayFS.
-      * ``sync``, dann das Delta löschen, ``sync``.
+   #. Reste ``/.stst-delta.*.part`` und ``/.stst-tmp/`` entfernen; die
+      Wurzel ``rw``.
+   #. Unter ``/.stst-mnt`` (tmpfs):
 
-   #. Untere Schicht wieder ``ro``.
+      ``w``
+         die Wurzel per Bind, ohne Untermounts, beschreibbar
+      ``.stst-delta.<seq>``
+         jedes wartende Delta, read-only
+      ``view``
+         OverlayFS read-only, alle Deltas über ``w``
+         (``lowerdir=delta.N:…:delta.1:w``)
 
-   Jede Regel ist wiederholbar. Ein Stromausfall mitten im Fold führt beim
-   nächsten Boot zu einem neuen Fold desselben Deltas von vorn; danach
-   ist der Stand derselbe, als wäre nichts passiert.
+   #. ``rsync`` von ``view`` nach ``w``, alle Deltas in einem Durchgang::
 
-   Umsetzung (``lib/stst/delta.sh``): Die Einträge laufen von oben nach
-   unten, danach die Metadaten der Verzeichnisse von unten nach oben
-   (sonst verändern die Umbenennungen ihre Zeiten), zuletzt alle Xattrs
-   in einem Zug per ``getfattr``/``setfattr --restore`` ohne
-   ``trusted.overlay.*``. Kein ``cp -a``: busybox übernimmt keine Xattrs,
-   GNU ``cp`` würde ``trusted.overlay.*`` mitnehmen. Harte Links innerhalb
-   eines Deltas bleiben harte Links. Namen mit Zeilenumbruch werden nicht
-   unterstützt. Benötigt ``mksquashfs``, ``getfattr`` und ``setfattr``
-   (Paket ``attr``), ``loop`` und ``squashfs``.
+         rsync -aHAXx --numeric-ids --delete --force \
+               --temp-dir=/.stst-mnt/w/.stst-tmp --exclude='/.stst-*' \
+               /.stst-mnt/view/ /.stst-mnt/w/
+
+      ``-aHAX``: alles, mit harten Links, ACLs und Xattrs (OverlayFS
+      verbirgt seine eigenen ``trusted.overlay.*`` in der Sicht).
+      ``--numeric-ids``: Eigentümer als Zahlen. ``--delete --force``:
+      löschen, was die Sicht verdeckt, auch Verzeichnisse. ``--temp-dir``
+      im selben Mount wie das Ziel: neue Dateien entstehen dort und kommen
+      per ``rename`` an ihren Platz, Reste eines Absturzes bleiben aus dem
+      Baum. Derselbe Mount ist nötig: ein ``rename`` zwischen zwei Mounts
+      desselben Dateisystems scheitert. ``-x`` ist eine Absicherung; Sicht
+      und Ziel haben keine Untermounts. ``/.stst-*`` bleibt unberührt.
+   #. ``sync``, alles aushängen, die Deltas löschen, ``sync``.
+   #. Die Wurzel wieder in ihren ursprünglichen Zustand (``ro``/``rw``).
+
+   Die untere Schicht wird hier unter einem gemounteten Overlay verändert.
+   Das ist tragfähig, weil ``rsync`` in ``w`` nur Einträge ändert, die die
+   Sicht verdeckt: Ersetztes zeigt sie aus dem Delta, Gelöschtes versteckt
+   ein Whiteout, der alte Inhalt eines Opaque-Verzeichnisses ist
+   unsichtbar. Was die Sicht aus ``w`` liest, bleibt unverändert. Geschrieben
+   wird direkt in ``w``, nicht durch die Sicht. Caches müssen nicht eigens
+   geleert werden: Mit dem Aushängen der Sicht verschwinden ihre Caches,
+   und der Stapel wird danach frisch aufgebaut. ``t-delta`` prüft das:
+   Nach dem Fold gleicht der Baum der Sicht von vorher, und die Sicht hat
+   sich während des Folds nicht verändert.
+
+   Der Fold ist wiederholbar. Ein Stromausfall mitten im Fold führt beim
+   nächsten Boot zu einem neuen Durchgang, der dort weitermacht, wo Baum
+   und Sicht noch abweichen.
+
+   Bekannte Grenze: ``rsync`` vergleicht Dateien nach Größe und Zeit. Eine
+   Datei, deren Inhalt sich bei gleicher Größe und gleicher Zeit geändert
+   hat (etwa nach ``cp -p`` oder ``touch -r``), wird nicht übertragen.
+   ``--checksum`` würde das Root vollständig lesen.
+
+   Umsetzung: ``deltaFold`` in ``lib/stst/delta.sh``, Ablauf in
+   ``rootFold`` (``lib/stst/root.sh``). Benötigt ``rsync``,
+   ``mksquashfs``, ``loop`` und ``squashfs``.
 
    ``redirect_dir=off,metacopy=off`` sind für den Root-Stapel Pflicht:
-   Nur dann enthält der Upper vollständige Dateien, und der Fold muss
-   keine Verweise auflösen.
+   Nur dann enthält der Upper vollständige Dateien, und die Deltas sind
+   als Schichten ohne Verweise lesbar.
+
+Checkpoint in eine Zwischenstufe (später)
+   Für mehrstufige Stapel gilt dasselbe Prinzip, siehe `Mehr als drei
+   Stufen`_: zwei Overlays nebeneinander, ``rsync`` vom laufenden Stapel in
+   ein privates Overlay, dessen Upper das neue Delta ist; dieses schreibt
+   Löschungen selbst als Whiteouts. stst kennt die Semantik von OverlayFS
+   an keiner Stelle selbst.
 
 Scheitert der Fold
-   (defektes Delta, Platte voll) bleiben die Deltas liegen. Die untere
+   (defektes Delta, Platte voll) bleiben alle Deltas liegen. Die untere
    Schicht ist dann in einem gemischten Zustand. ``stst-init`` baut den
-   Stapel trotzdem auf, mit den verbliebenen Deltas als untere Schichten
-   über ``lower``. Die Deltas verdecken, was der Fold halb erledigt hat:
-   Ersetztes wird von der Fassung im Delta überdeckt, noch nicht
-   Gelöschtes vom Whiteout, halb Geleertes vom Opaque-Kennzeichen. Die
-   laufende Sicht ist damit der beabsichtigte Stand, und die untere
+   Stapel trotzdem auf, mit den Deltas als untere Schichten über
+   ``lower``, genau wie die Sicht beim Fold. Die Deltas verdecken, was der
+   Fold halb erledigt hat. Die laufende Sicht ist damit der beabsichtigte
+   Stand, und die untere
    Schicht wird weiterhin nur im Fold beschrieben. Der nächste Checkpoint
    legt ein weiteres Delta an, der nächste Boot versucht den Fold erneut.
    Meldung auf Konsole und in ``dmesg``. ``stst.onerror`` gilt nur, wenn
@@ -1524,8 +1556,8 @@ Scheitert der Fold
    überschreibt Änderungen aus dieser Wartung; das ist zu dokumentieren.
 
 Platz
-   Spitze beim Fold: das komprimierte Delta, die entpackten Änderungen und
-   die größte einzelne Datei. Das ist dieselbe Größenordnung wie bei jedem
+   Spitze beim Fold: die komprimierten Deltas, die entpackten Änderungen
+   und die größte einzelne Datei. Das ist dieselbe Größenordnung wie bei jedem
    Commit auf einem gemeinsamen Volume und wird dokumentiert, nicht
    geprüft.
 
@@ -1545,10 +1577,11 @@ Absturz während des Checkpoints oder Folds:
 | Checkpoint, nach ``rename``         | Delta vollständig, untere Schicht   | Fold wie geplant                                |
 |                                     | evtl. noch ``rw``                   |                                                 |
 +-------------------------------------+-------------------------------------+-------------------------------------------------+
-| Fold eines Deltas                   | untere Schicht gemischt, Delta noch | Fold desselben Deltas von vorn                  |
+| Fold, während ``rsync``             | untere Schicht gemischt, Deltas     | neuer Durchgang über alle Deltas                |
 |                                     | vorhanden, Reste in ``/.stst-tmp/`` |                                                 |
 +-------------------------------------+-------------------------------------+-------------------------------------------------+
-| Fold, nach dem Löschen eines Deltas | dieses Delta vollständig gefaltet   | Fold der übrigen Deltas                         |
+| Fold, beim Löschen der Deltas       | untere Schicht gefaltet, ein Teil   | neuer Durchgang über die übrigen Deltas; ändert |
+|                                     | der Deltas noch vorhanden           | nichts mehr                                     |
 +-------------------------------------+-------------------------------------+-------------------------------------------------+
 
 Dateisystem-Prüfung der unteren Schicht
@@ -1721,7 +1754,7 @@ Repository-Struktur
            upper/persist.sh
            ptr/symlink.sh
            ptr/file.sh
-           delta.sh              Deltas: Checkpoint (SquashFS), Fold an Ort und Stelle
+           delta.sh              Deltas: Checkpoint (SquashFS), Fold per rsync
            root.sh               stst-init, Fold beim Boot, Checkpoint des Root-Stapels
        boot/
            initramfs-tools/      init-bottom-Hook
@@ -1836,15 +1869,17 @@ Umgesetzt:
 
 * Checkpoint beim Shutdown (``stst-checkpoint``), Deltas als SquashFS.
   Option ``delta.format`` mit bisher nur dem Wert ``squashfs``.
-* Fold in ``stst-init`` vor dem Overlay, auch bei ``stst.mode=maint``.
-* Stapeln verbliebener Deltas nach einem gescheiterten Fold.
+* Fold in ``stst-init`` vor dem Overlay, auch bei ``stst.mode=maint``:
+  OverlayFS-Sicht und ``rsync``, alle Deltas in einem Durchgang.
+* Stapeln der Deltas nach einem gescheiterten Fold.
 * Schutz von ``/.stst-mnt`` vor ``localmount``: dokumentierte
   Einstellung ``no_umounts`` in ``/etc/conf.d/localmount``; fehlt sie,
   bricht der Checkpoint mit einem Hinweis darauf ab. Automatisch geht es
   nicht: OpenRC filtert die Umgebung, ``RC_NO_UMOUNTS`` aus
   ``stst-init`` käme bei ``localmount`` nicht an, und bei aktivem Stapel
   sind Änderungen an ``/etc/conf.d`` flüchtig.
-* Tests: Fold-Semantik gegen die Sicht von OverlayFS (``t-delta``),
+* Tests: Fold gegen die Sicht von OverlayFS, auch nach einem teilweisen
+  Fold (``t-delta``),
   Zyklen aus Checkpoint und Fold über mehrere Boots einer Fake-Wurzel
   mit Absturz und gescheitertem Fold (``t-root``).
 
@@ -1949,7 +1984,8 @@ Offene Punkte und zu verifizierende Annahmen
   unverändert, OverlayFS wertet Whiteouts und Opaque-Kennzeichen aus
   einer SquashFS-Schicht korrekt aus. Weitere ``trusted.overlay.*``
   (``origin``, ``impure``, ``uuid``) stören als untere Schicht nicht und
-  werden beim Fold nicht übernommen.
+  gelangen beim Fold nicht in die untere Schicht: OverlayFS verbirgt sie
+  in der Sicht, aus der ``rsync`` liest.
 * Geklärt am RPi: ``localmount`` hängt beim Herunterfahren
   ``/.stst-mnt/lower`` und ``/.stst-mnt/rw`` ohne ``EBUSY`` aus, also ohne
   ``fuser -k``. Für den Checkpoint muss ``/.stst-mnt`` trotzdem über
@@ -1975,7 +2011,8 @@ Offene Punkte und zu verifizierende Annahmen
   ``/proc/cmdline`` gelesen.
 * Honorieren alle relevanten Initramfs-Systeme ``init=`` (genkernel:
   ``real_init=``)? Wo nicht, bleibt nur der Hook-Modus.
-* ``trusted``-xattrs und Whiteouts beim Kopieren des Uppers: mit busybox
-  ``cp -a`` ausreichend, oder ist rsync Pflicht?
+* Entschieden: Der Upper wird für den Root-Checkpoint mit ``mksquashfs``
+  gesichert, gefaltet wird mit ``rsync`` aus einer OverlayFS-Sicht.
+  ``rsync`` ist Pflicht, ``cp -a`` wird nicht verwendet.
 * Sinnvolle Defaults für ``checkpoint`` und ``fold.max`` auf
   Flash-Medien (Schreiblast pro Checkpoint).

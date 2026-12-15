@@ -59,7 +59,7 @@ Requirements
 * The kernel module ``overlay``, built in or loadable from the root file
   system; for committing the root also ``loop`` and ``squashfs``.
 * For committing the root: ``mksquashfs`` (``squashfs-tools``) and
-  ``getfattr``/``setfattr`` (``attr``) on the root file system.
+  ``rsync`` on the root file system.
 * An initramfs, if there is one, must pass ``init=`` on. Alpine
   ``mkinitfs`` does (checked on a Raspberry Pi with the root on LVM).
 
@@ -223,9 +223,12 @@ Fold at the next boot
    oldest first, before the overlay is mounted and before any service
    runs. Each checkpoint is deleted only after it is applied completely.
 
-A fold changes the root file system in place: it is not atomic, but it
-can be repeated. If the power fails during a fold, the next boot simply
-folds the same checkpoint again.
+The fold mounts all pending checkpoints over the root file system as a
+read-only OverlayFS view and makes the root file system equal to that
+view with ``rsync``, over the whole tree, in one pass. This takes some
+time at boot. The fold changes the root file system in place: it is not
+atomic, but it can be repeated. If the power fails during a fold, the
+next boot simply runs it again.
 
 If a fold fails (a damaged checkpoint, a full file system), the
 checkpoints stay, and the overlay is assembled with them as additional
@@ -276,4 +279,6 @@ Things to know:
   root file system and are removed only by a checkpoint; a
   ``/.stst-nocommit-once`` created there suppresses every checkpoint
   until it is removed by hand.
-* Names with a newline are not supported in a fold.
+* ``rsync`` compares files by size and time. A file whose content
+  changed while size and time stayed the same (e.g. after ``cp -p`` or
+  ``touch -r``) is not transferred by the fold.

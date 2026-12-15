@@ -54,7 +54,7 @@ init scripts ``/etc/init.d/stst``, ``/etc/init.d/stst-shutdown`` and
 for the root stack. stst needs the kernel modules ``loop``, ``squashfs``
 and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
 (package ``squashfs-tools``) and ``fuser``; committing the root stack also
-needs ``getfattr``/``setfattr`` (package ``attr``).
+needs ``rsync``.
 
 
 Sources and the store location
