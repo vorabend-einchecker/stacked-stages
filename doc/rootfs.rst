@@ -196,6 +196,9 @@ never part of a checkpoint and never folded:
    checkpoint waiting for the fold
 ``/.stst-delta.<seq>.part``
    checkpoint being written; removed at the next boot
+``/.stst-delta.<seq>.checksum``
+   marker: a signal file asked for this checkpoint, the fold compares
+   contents
 ``/.stst-tmp``
    working directory of the fold
 
@@ -281,4 +284,33 @@ Things to know:
   until it is removed by hand.
 * ``rsync`` compares files by size and time. A file whose content
   changed while size and time stayed the same (e.g. after ``cp -p`` or
-  ``touch -r``) is not transferred by the fold.
+  ``touch -r``) is not transferred by the fold, unless the fold compares
+  contents. ``fold.checksum`` in ``stst.root=`` decides: ``auto``
+  (default) compares contents when a signal file asked for the commit,
+  ``on`` at every fold (reads the whole root file system), ``off``
+  never. So if you change contents on purpose without changing size and
+  time, set ``/.stst-commit-once``.
+
+Security considerations
+-----------------------
+
+stst hardens against power loss, not against an attacker with root
+rights: root can always remount the lower layer read-write. Checking the
+integrity of the root file system is a job for other tools (signatures,
+dm-verity, IMA, AIDE and the like). The quick check of ``rsync`` has two
+sides for an attacker:
+
+Partly locked out
+   A change in the running system with the same size and time lives in
+   the upper layer. Without a checkpoint it is gone after the reboot;
+   with one, the fold does not take it over. This is incidental, not a
+   promise: a change that also changes the time is committed like any
+   other, and until the fold it is part of the checkpoint (visible again
+   when a failed fold stacks it).
+Hidden
+   A manipulation already in the root file system (written in
+   maintenance, with ``stst=off``, through ``/.stst-mnt/lower`` or
+   offline) with the same size and time stays invisible to the fold: a
+   later legitimate checkpoint with the same file and the same size and
+   time does not overwrite it. ``fold.checksum=on`` or a signal file
+   help, but only for files a checkpoint contains.

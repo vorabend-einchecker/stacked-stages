@@ -859,6 +859,10 @@ fstab
 | delta.format   | ``squashfs``, später ``dir``               | ``squashfs``   | Format der Deltas; zuerst nur ``squashfs``   |
 |                |                                            |                | (Root-Stapel)                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
+| fold.checksum  | ``auto``, ``on``, ``off``                  | ``auto``       | Inhaltsvergleich beim Fold (``rsync``        |
+|                |                                            |                | ``--checksum``); ``auto``: wenn eine         |
+|                |                                            |                | Signaldatei den Commit verlangt hat          |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
 
 Kompressor-Defaults: Bei zwei Schichten immer ``xz``. Bei drei oder mehr
 Schichten ``zstd`` für Zwischenschichten und ``xz`` für die unterste.
@@ -1438,6 +1442,11 @@ Namensraum
       Format nach ``delta.format``; zuerst nur SquashFS.
    ``/.stst-delta.<seq>.part``
       Delta im Entstehen; ``stst-init`` entfernt Reste.
+   ``/.stst-delta.<seq>.checksum``
+      Markierung: Dieses Delta hat eine Signaldatei verlangt, der Fold
+      vergleicht Inhalte (``fold.checksum=auto``). Wird vor dem Delta
+      geschrieben und mit ihm gelöscht; eine Markierung ohne Delta
+      entfernt ``stst-init``.
    ``/.stst-tmp/``
       Zwischendateien von ``rsync`` beim Fold (``--temp-dir``), im selben
       Mount wie das Ziel, damit ``rename`` ersetzt.
@@ -1458,7 +1467,9 @@ Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
       erreichbar.
    #. Nächste freie ``<seq>`` bestimmen, untere Schicht ``rw``.
    #. ``mksquashfs`` des Uppers ohne ``/.stst-*`` und ohne Signaldateien
-      mit ``-once`` nach ``/.stst-delta.<seq>.part``, ``sync``.
+      mit ``-once`` nach ``/.stst-delta.<seq>.part``. Hat eine Signaldatei
+      den Commit verlangt, die Markierung ``/.stst-delta.<seq>.checksum``
+      anlegen. ``sync``.
    #. ``rename`` auf ``/.stst-delta.<seq>``, ``sync``.
    #. Untere Schicht wieder ``ro``.
 
@@ -1517,10 +1528,22 @@ Fold (in ``stst-init``)
    nächsten Boot zu einem neuen Durchgang, der dort weitermacht, wo Baum
    und Sicht noch abweichen.
 
-   Bekannte Grenze: ``rsync`` vergleicht Dateien nach Größe und Zeit. Eine
+   Schnellprüfung: ``rsync`` vergleicht Dateien nach Größe und Zeit. Eine
    Datei, deren Inhalt sich bei gleicher Größe und gleicher Zeit geändert
    hat (etwa nach ``cp -p`` oder ``touch -r``), wird nicht übertragen.
-   ``--checksum`` würde das Root vollständig lesen.
+   Option ``fold.checksum``:
+
+   ``auto`` (Default)
+      Inhaltsvergleich (``--checksum``) nur, wenn ein wartendes Delta die
+      Markierung ``.checksum`` trägt, also eine Signaldatei den Commit
+      verlangt hat. Wer Inhalte bewusst ohne Änderung von Größe und Zeit
+      ändert und das sichern will, setzt eine Signaldatei.
+   ``on``
+      Bei jedem Fold. Liest das ganze Root auf beiden Seiten.
+   ``off``
+      Nie, auch nicht nach einer Signaldatei.
+
+   Siehe auch „Sicherheitsbetrachtung zur Schnellprüfung“ weiter unten.
 
    Umsetzung: ``deltaFold`` in ``lib/stst/delta.sh``, Ablauf in
    ``rootFold`` (``lib/stst/root.sh``). Benötigt ``rsync``,
@@ -1566,6 +1589,65 @@ Prüfsummen
    schleichende Fehler sind Sache des Volumes (RAID o. ä.). Ein solcher
    Fehler zeigt sich als gescheiterter Fold, und der Stapel läuft mit dem
    Delta als Schicht weiter.
+
+Begründung der Vorgaben
+   Vorgaben des Architekten für Checkpoint und Fold:
+
+   * Wir härten ein Root-Dateisystem, weil ein Stromausfall
+     wahrscheinlicher ist als ein geordnetes Herunterfahren. Das ist nur
+     ein möglicher Einsatzfall, aber der offensichtlichste und der
+     Treiber des Projekts. Eine etwas längere Bootzeit, weil der Boot den
+     Commit vollendet, ist deshalb eine Wahl, kein Hindernis.
+   * Systeme, bei denen das Festschreiben und Versiegeln des Roots im
+     Vordergrund steht, laufen eher mit ``commit=manual``. Dort ist der
+     Fold im Boot selten und wieder eine Wahl. Wer es als Hindernis sieht,
+     ist eingeladen, Verbesserungen vorzuschlagen; stst ist Open Source.
+   * Klein ist schön: Es wird nur so knapp implementiert, wie Features und
+     Funktion es verlangen. Eine Nachbildung von Eigenschaften von
+     OverlayFS beim Fold fällt klar aus diesem Rahmen. Der
+     Inhaltsvergleich ist eine Option, nicht der Default: Er zielt auf die
+     Zuverlässigkeit des Datenträgers oder darauf, den Benutzer vor
+     eigenen Fehlern zu schützen.
+   * Ein Fold im Boot, bevor ``init`` läuft, schließt Races aus, die wir
+     nicht selbst implementieren: Das System läuft noch nicht, es sind
+     sicher nicht mehrere Benutzer aktiv. Wir haben die volle Kontrolle,
+     und auch hier gilt: klein ist schön.
+   * Die Systeme sind für lange Laufzeiten ausgelegt; sonst wäre ein
+     Stromausfall nicht wahrscheinlicher als ein geordneter Neustart.
+     Einige Minuten Bootzeit sind im Verhältnis zu Tagen oder Monaten
+     Laufzeit unerheblich und kein Diskussionsthema für den Admin.
+
+Sicherheitsbetrachtung zur Schnellprüfung
+   Wer Dateiinhalte ändert, ohne Größe oder Zeit zu ändern, hat entweder
+   gute Gründe oder ist ein Angreifer. Der erste kann mit einer
+   Signaldatei einen Commit mit Inhaltsvergleich erzwingen
+   (``fold.checksum=auto``). Für einen Angreifer hat die Schnellprüfung
+   zwei Seiten:
+
+   Teilweise ausgesperrt
+      Ändert er im laufenden System eine Datei bei gleicher Größe und
+      Zeit, liegt die Änderung im Upper. Ohne Checkpoint ist sie nach dem
+      Neustart weg. Mit Checkpoint landet sie im Delta, aber der Fold mit
+      Schnellprüfung übernimmt sie nicht; nach dem Neustart steht im Root
+      wieder der alte Inhalt. Das ist kein Schutz, den stst zusagt: Ändert
+      er auch die Zeit, wird die Änderung wie jede andere übernommen. Bis
+      zum Fold steht sie im Delta, und nach einem gescheiterten Fold ist
+      sie über das gestapelte Delta sichtbar.
+   Versteckt
+      Eine Manipulation, die schon im Root-Dateisystem steht (geschrieben
+      im Wartungsmodus, mit ``stst=off``, über ``/.stst-mnt/lower`` oder
+      offline), bleibt bei gleicher Größe und Zeit für den Fold
+      unsichtbar. Ein späteres, legitimes Delta mit derselben Datei bei
+      gleicher Größe und Zeit (etwa aus einer Sicherung mit ``cp -p``)
+      überschreibt sie nicht. Ein Vergleich nach Metadaten deckt sie nicht
+      auf. Abhilfe innerhalb von stst: ``fold.checksum=on`` oder eine
+      Signaldatei; beides vergleicht aber nur gegen das, was ein Delta
+      enthält.
+
+   stst härtet gegen Stromausfall, nicht gegen Angreifer mit
+   root-Rechten: root kann die untere Schicht jederzeit beschreibbar
+   remounten. Die Integrität des Roots zu prüfen, ist Aufgabe anderer
+   Werkzeuge (Signaturen, dm-verity, IMA, AIDE o. ä.).
 
 Absturz während des Checkpoints oder Folds:
 

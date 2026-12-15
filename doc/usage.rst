@@ -259,7 +259,7 @@ by hand that works, as configuration. It only prints; redirect the
 output where it belongs::
 
    # stst export-as fstab kernel-src
-   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
+   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
 
    # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
    # cat /etc/conf.d/stst.kernel-src
@@ -372,6 +372,10 @@ Options
 +--------------------+------------------------------------------------------+
 | ``delta.format``   | format of the checkpoints of the root stack; only    |
 |                    | ``squashfs`` (default) so far                        |
++--------------------+------------------------------------------------------+
+| ``fold.checksum``  | fold of the root stack compares file contents:       |
+|                    | ``auto`` (default, when a signal file asked for the  |
+|                    | commit), ``on``, ``off``                             |
 +--------------------+------------------------------------------------------+
 | ``ovl.opts``       | list of OverlayFS options; merged with the default   |
 |                    | ``redirect_dir=off``, ``metacopy=off``,              |
