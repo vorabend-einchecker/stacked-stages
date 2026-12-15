@@ -860,8 +860,8 @@ fstab
 |                |                                            |                | (Root-Stapel)                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | fold.checksum  | ``auto``, ``on``, ``off``                  | ``auto``       | Inhaltsvergleich beim Fold (``rsync``        |
-|                |                                            |                | ``--checksum``); ``auto``: wenn eine         |
-|                |                                            |                | Signaldatei den Commit verlangt hat          |
+|                |                                            |                | ``--checksum``); ``auto``: nach              |
+|                |                                            |                | ``stst commit / --force``                    |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 
 Kompressor-Defaults: Bei zwei Schichten immer ``xz``. Bei drei oder mehr
@@ -1443,8 +1443,8 @@ Namensraum
    ``/.stst-delta.<seq>.part``
       Delta im Entstehen; ``stst-init`` entfernt Reste.
    ``/.stst-delta.<seq>.checksum``
-      Markierung: Dieses Delta hat eine Signaldatei verlangt, der Fold
-      vergleicht Inhalte (``fold.checksum=auto``). Wird vor dem Delta
+      Markierung: Dieses Delta kommt von ``stst commit / --force``, der
+      Fold vergleicht Inhalte (``fold.checksum=auto``). Wird vor dem Delta
       geschrieben und mit ihm gelöscht; eine Markierung ohne Delta
       entfernt ``stst-init``.
    ``/.stst-tmp/``
@@ -1458,8 +1458,17 @@ Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
    #. Zeitpunkt: nach ``killprocs`` und ``savecache``, vor ``mount-ro``.
       Es schreibt niemand mehr in den Upper; der OpenRC-Cache von
       ``savecache`` ist schon enthalten.
-   #. ``commit=`` und Signaldateien auswerten; ohne Änderungen kein
-      Delta.
+   #. Entscheiden, ob ein Delta entsteht, in dieser Reihenfolge:
+
+      * Anmeldung ``/run/stst/<name>/commit`` von ``stst commit /``:
+        ``once`` verlangt einen Checkpoint, ``force`` erzwingt ihn auch
+        ohne Änderungen (dann ein leeres Delta, mit Meldung) und markiert
+        ihn für den Inhaltsvergleich. Eine Anmeldung schlägt
+        ``nocommit``, wie eine Commit-Signaldatei.
+      * Signaldateien, wie bei allen Stapeln.
+      * ``commit=shutdown``.
+
+      Ohne Änderungen und ohne ``force`` kein Delta.
    #. Upper direkt lesen (``/.stst-mnt/rw/upper``), nie durch das Overlay.
       Das setzt voraus, dass ``localmount`` beim Herunterfahren
       ``/.stst-mnt`` nicht aushängt: ``no_umounts`` bzw.
@@ -1467,9 +1476,8 @@ Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
       erreichbar.
    #. Nächste freie ``<seq>`` bestimmen, untere Schicht ``rw``.
    #. ``mksquashfs`` des Uppers ohne ``/.stst-*`` und ohne Signaldateien
-      mit ``-once`` nach ``/.stst-delta.<seq>.part``. Hat eine Signaldatei
-      den Commit verlangt, die Markierung ``/.stst-delta.<seq>.checksum``
-      anlegen. ``sync``.
+      mit ``-once`` nach ``/.stst-delta.<seq>.part``. Bei ``force`` die
+      Markierung ``/.stst-delta.<seq>.checksum`` anlegen. ``sync``.
    #. ``rename`` auf ``/.stst-delta.<seq>``, ``sync``.
    #. Untere Schicht wieder ``ro``.
 
@@ -1535,13 +1543,24 @@ Fold (in ``stst-init``)
 
    ``auto`` (Default)
       Inhaltsvergleich (``--checksum``) nur, wenn ein wartendes Delta die
-      Markierung ``.checksum`` trägt, also eine Signaldatei den Commit
-      verlangt hat. Wer Inhalte bewusst ohne Änderung von Größe und Zeit
-      ändert und das sichern will, setzt eine Signaldatei.
+      Markierung ``.checksum`` trägt, also von ``stst commit / --force``
+      kommt. Das ist der einzige Weg, eine Datei, deren Inhalt sich bei
+      gleicher Größe und Zeit geändert hat, ins Root zu bringen; das ist
+      gewollt. Signaldateien lösen keinen Inhaltsvergleich aus.
    ``on``
-      Bei jedem Fold. Liest das ganze Root auf beiden Seiten.
+      Bei jedem Fold. Liest das ganze Root auf beiden Seiten. Das ist auch
+      die dauerhafte Form; eine eigene Signaldatei dafür gibt es nicht, sie
+      wäre eine zweite Quelle für dieselbe Einstellung.
    ``off``
-      Nie, auch nicht nach einer Signaldatei.
+      Nie, auch nicht nach ``--force``.
+
+   ``stst commit /`` auf dem Root-Stapel committet nicht sofort, sondern
+   meldet einen Checkpoint für den nächsten Shutdown an; damit ist
+   ``commit=manual`` beim Root-Stapel sinnvoll. Die Anmeldung liegt in
+   ``/run`` und geht mit einem Stromausfall verloren, zusammen mit den
+   Änderungen. ``force`` wird nie auf ``once`` herabgestuft. Fehlt
+   ``stst-checkpoint`` im Shutdown-Runlevel, warnt ``stst commit``.
+   ``stst info /`` zeigt die Anmeldung (``requested``).
 
    Siehe auch „Sicherheitsbetrachtung zur Schnellprüfung“ weiter unten.
 
@@ -1619,10 +1638,12 @@ Begründung der Vorgaben
 
 Sicherheitsbetrachtung zur Schnellprüfung
    Wer Dateiinhalte ändert, ohne Größe oder Zeit zu ändern, hat entweder
-   gute Gründe oder ist ein Angreifer. Der erste kann mit einer
-   Signaldatei einen Commit mit Inhaltsvergleich erzwingen
+   gute Gründe oder ist ein Angreifer. Der erste kann mit ``stst commit /
+   --force`` einen Commit mit Inhaltsvergleich erzwingen
    (``fold.checksum=auto``). Für einen Angreifer hat die Schnellprüfung
-   zwei Seiten:
+   drei Seiten. Die Analyse steht hier offen: Sicherheit durch
+   Verschweigen ist keine; beschrieben werden Wirkungen und Gegenmittel,
+   keine Anleitung.
 
    Teilweise ausgesperrt
       Ändert er im laufenden System eine Datei bei gleicher Größe und
@@ -1640,9 +1661,24 @@ Sicherheitsbetrachtung zur Schnellprüfung
       unsichtbar. Ein späteres, legitimes Delta mit derselben Datei bei
       gleicher Größe und Zeit (etwa aus einer Sicherung mit ``cp -p``)
       überschreibt sie nicht. Ein Vergleich nach Metadaten deckt sie nicht
-      auf. Abhilfe innerhalb von stst: ``fold.checksum=on`` oder eine
-      Signaldatei; beides vergleicht aber nur gegen das, was ein Delta
-      enthält.
+      auf. Abhilfe innerhalb von stst: ``fold.checksum=on`` oder
+      ``stst commit / --force``; beides vergleicht aber nur gegen das, was
+      ein Delta enthält.
+   Spuren verwischt
+      Viele Angriffe laufen über Umwege. Eine Manipulation bei gleicher
+      Größe und Zeit, etwa an einem Programm, das Rechte verleiht, kann
+      einem Angreifer im laufenden System die Rechte verschaffen, mit
+      denen er seine eigentlichen Ziele erreicht. Diese weiteren
+      Änderungen braucht er nicht zu verbergen; sie werden mit
+      ``commit=shutdown`` regulär übernommen. Die Manipulation selbst
+      nimmt der nächste reguläre Boot zurück, weil der Fold sie nicht
+      übernimmt. Danach steht im Root nur noch das Ergebnis, der Weg dorthin
+      ist verschwunden, und der Angreifer kann sich hinter diesem Verhalten
+      verstecken. Gegenmittel: Prüfungen der Integrität müssen das laufende
+      System erfassen, nicht nur das Root nach einem Neustart; ein
+      Inhaltsvergleich (``fold.checksum=on``) übernimmt die Manipulation
+      ins Root und lässt sie damit nachweisbar bleiben, statt sie zu
+      tilgen. Bis zum Fold steht sie außerdem im Delta.
 
    stst härtet gegen Stromausfall, nicht gegen Angreifer mit
    root-Rechten: root kann die untere Schicht jederzeit beschreibbar

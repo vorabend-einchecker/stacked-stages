@@ -213,6 +213,7 @@ mounted with.
    stst list                    # known and mounted stacks
    stst info kernel-src         # manager, definition, state, generations
    stst commit kernel-src       # commit now, then mount again
+                                # (root stack: at the next shutdown)
    stst commit kernel-src --force   # also without changes
    stst discard kernel-src      # drop all changes, mount again
    stst validate kernel-src     # set valid to current
@@ -374,8 +375,8 @@ Options
 |                    | ``squashfs`` (default) so far                        |
 +--------------------+------------------------------------------------------+
 | ``fold.checksum``  | fold of the root stack compares file contents:       |
-|                    | ``auto`` (default, when a signal file asked for the  |
-|                    | commit), ``on``, ``off``                             |
+|                    | ``auto`` (default, after ``stst commit / --force``), |
+|                    | ``on``, ``off``                                      |
 +--------------------+------------------------------------------------------+
 | ``ovl.opts``       | list of OverlayFS options; merged with the default   |
 |                    | ``redirect_dir=off``, ``metacopy=off``,              |
