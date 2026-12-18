@@ -103,6 +103,8 @@ if rtBoot 'stst.root=store=plain'; then
 	grep -q ' /.stst-mnt/lower ro,' "$rtRes/mountinfo" || testFail "active: lower read-only"
 	grep -q ' /.stst-mnt/rw rw,' "$rtRes/mountinfo" || testFail "active: upper visible"
 	grep -q ' /usr ' "$rtRes/mountinfo" || testFail "active: /usr moved"
+	grep -q '^generation *plain (in place)$' "$rtRes/info" || testFail "active: stst info /: $(cat "$rtRes/info")"
+	grep -q '^current' "$rtRes/info" && testFail "active: stst info / shows pointers"
 fi
 
 if rtBoot 'stst.root=store=plain,upper.opts=nonsense'; then

@@ -1798,18 +1798,18 @@ Folgt auf das Fundament, nutzt dieselbe Bibliothek.
 
 Nacharbeiten aus den Tests am RPi:
 
-* ``stst-shutdown`` wird zu früh gestoppt: Es hat nur ``need
-  localmount``, daher stoppt OpenRC es vor ``dropbear``, ``crond``,
-  ``syslog`` usw., die noch schreiben können. Es soll so spät wie möglich
-  stoppen, direkt vor ``localmount``; Ansatz ``before *`` in ``depend``
-  (Stopp-Reihenfolge ist die Umkehrung der Start-Reihenfolge), zu prüfen.
-* ``stst-shutdown`` gibt in ``stop`` immer eine Zeile aus, auch ohne
-  Arbeit; dann ist im Konsolen-Mitschnitt sichtbar, dass er lief.
+* ``stst-shutdown`` wurde zu früh gestoppt (nur ``need localmount``,
+  daher vor ``dropbear``, ``crond``, ``syslog`` usw.). Jetzt zusätzlich
+  ``before '*'``: Die Stopp-Reihenfolge ist die Umkehrung der
+  Start-Reihenfolge, OpenRC unterstützt „``before *`` plus eigene
+  Abhängigkeit“ ausdrücklich. Am RPi zu bestätigen.
+* ``stst-shutdown`` gibt in ``stop`` immer eine Zeile aus (erledigt).
 * Benutzerdokumentation (erledigt): Nach ``rc-update add stst-shutdown
   boot`` den Dienst auch starten; bei aktivem Root-Stapel gehen
   Konfigurationsänderungen beim Neustart verloren; ``fstab``.
 * ``stst info`` bei Stores ohne Generationen (``plain``): statt leerer
-  Zeiger- und Generationszeilen ``generation  plain (in place)``.
+  Zeiger- und Generationszeilen ``generation  plain (in place)``
+  (erledigt).
 * Kosmetik: Beim Mount über ``localmount`` (``mount -a``) zerreißen die
   schrittweisen Meldungen von ``mount.stst`` die Zeile „Mounting local
   filesystems ...“ von OpenRC. Kompaktere Ausgabe, wenn der Helper aus
