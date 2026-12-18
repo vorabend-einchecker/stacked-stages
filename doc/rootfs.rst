@@ -59,7 +59,7 @@ Requirements
 * The kernel module ``overlay``, built in or loadable from the root file
   system; for committing the root also ``loop`` and ``squashfs``.
 * For committing the root: ``mksquashfs`` (``squashfs-tools``) and
-  ``rsync`` on the root file system.
+  ``rsync``. Install ``rsync`` before the first checkpoint.
 * An initramfs, if there is one, must pass ``init=`` on. Alpine
   ``mkinitfs`` does (checked on a Raspberry Pi with the root on LVM).
 
@@ -169,18 +169,26 @@ normally, with the failure in ``dmesg``.
 Shutdown
 ========
 
-The root stack needs nothing at shutdown: ``mount-ro`` makes ``/``
-read-only, and the tmpfs is discarded.
+Two services, one after the other in the ``shutdown`` runlevel, after
+``killprocs`` and before ``mount-ro``:
 
-``stst-shutdown`` unmounts the other stacks managed by mount before
-``localmount`` does, so that their commit happens. It leaves the root
-stack alone. Enable it in ``stst.mode=maint`` (see above) and start it::
+``stst-shutdown``
+   Commits and unmounts all stacks **except** the root stack. It comes
+   first: if a store lies on ``/``, its new generation is part of the
+   changes of the root stack.
+``stst-checkpoint``
+   Saves the changes of the **root stack**, if a commit is wanted (see
+   `Committing the root`_). It unmounts nothing: ``/`` stays in use until
+   the end. Without it, the changes of the root stack are discarded with
+   the tmpfs.
 
-   rc-update add stst-shutdown boot
-   rc-service stst-shutdown start
+Enable them in ``stst.mode=maint`` (see above)::
 
-OpenRC stops only started services at shutdown; a service that was only
-added to a runlevel is skipped until the next boot.
+   rc-update add stst-shutdown shutdown
+   rc-update add stst-checkpoint shutdown
+
+The whole order and the pitfalls are described in ``doc/usage.rst``,
+section "Shutdown".
 
 
 Reserved names
@@ -237,7 +245,15 @@ If a fold fails (a damaged checkpoint, a full file system), the
 checkpoints stay, and the overlay is assembled with them as additional
 lower layers. They hide whatever the fold had done halfway, so the
 running system sees the intended state. The next boot tries again.
-Messages are on the console and in ``dmesg``.
+Messages are on the console and in ``dmesg``. How to get out of this is
+described in `When the fold keeps failing: maintenance twice`_.
+
+``rsync`` is taken from the view, i.e. from the state the system is going
+to have, together with its libraries. So the latest update is used, and an
+``rsync`` installed in the running system is enough, as soon as it is part
+of a checkpoint. Only if the view has no working ``rsync``, the one of the
+root file system is used. If there is none at all, the fold does not
+start, and nothing is changed.
 
 Setting it up
 -------------
@@ -254,12 +270,6 @@ In ``stst.mode=maint``:
    other stacks: ``touch /.stst-commit-once`` commits at the next
    shutdown, ``/.stst-nocommit-once`` suppresses one checkpoint, the
    ``-always`` variants act at every shutdown. A commit request wins.
-#. Keep ``/.stst-mnt`` mounted at shutdown. ``localmount`` unmounts all
-   file systems when going down; without the upper layer there is
-   nothing to save. In ``/etc/conf.d/localmount``::
-
-      no_umounts="/.stst-mnt|/.stst-mnt/.*"
-
 #. Enable the service, in the shutdown runlevel::
 
       rc-update add stst-checkpoint shutdown
@@ -267,13 +277,66 @@ In ``stst.mode=maint``:
 It runs after ``killprocs`` and ``savecache``, when nobody writes any
 more, and before ``mount-ro``. ``stst info /`` lists the checkpoints that
 wait for the fold (``deltas``) and a pending request (``requested``).
+``localmount`` leaves ``/.stst-mnt`` mounted, because the service needs it;
+a ``no_umounts`` line for it in ``/etc/conf.d/localmount`` (earlier
+versions) is not necessary any more and does no harm.
+
+When the fold keeps failing: maintenance twice
+----------------------------------------------
+
+In ``stst.mode=maint``, stst stacks nothing: it tries the fold and then
+starts the system directly on the root file system. If the fold fails, you
+see the **old** state, without the changes in the checkpoints. They are not
+lost; they wait in ``/.stst-delta.*``.
+
+If the cause of the failure lies in the root file system itself (a missing
+tool, an old version of stst), one maintenance is not enough:
+
+* The repair has to be made in the root file system, so in maintenance.
+* The fold has already run (and failed) at that point; it only runs again
+  at the next boot.
+* That fold makes the root file system equal to the checkpoints. A file
+  that is also in a checkpoint gets the content of the checkpoint, and the
+  repair of that file is lost again.
+
+So:
+
+#. Boot with ``stst.mode=maint``. Repair the cause. Do not delete the
+   checkpoints.
+#. Boot with ``stst.mode=maint`` **again**. The fold now succeeds; the
+   console shows it, and ``ls /.stst-delta.*`` finds nothing.
+#. Check the repair. If a checkpoint has overwritten it, repeat it. Now
+   nothing is pending any more that could overwrite it.
+#. Boot normally.
+
+The second maintenance can be skipped if no checkpoint contains the
+repaired files. ``unsquashfs -l /.stst-delta.<seq>`` lists its content.
+
+An example from practice: ``rsync`` was not installed on a Raspberry Pi,
+and every fold failed (``rsync: not found``). The system went on running
+with the stacked checkpoints. ``apk add rsync`` in the running system did
+not help: it went to the upper layer and from there into the next
+checkpoint, but the stst of that time looked for ``rsync`` in the root file
+system only. The new version of stst takes it from the checkpoints, but
+stst itself is started from the root file system and had to be installed
+there. An older ``/etc/init.d/stst-shutdown``, copied in the running
+system, was part of a checkpoint as well. Hence:
+
+#. First maintenance: install the new stst. The old state is visible, even
+   ``rsync`` seems to be missing.
+#. Second maintenance: the new stst folds all checkpoints with the
+   ``rsync`` found in them. ``rsync`` is in the root file system now, but
+   so is the old ``/etc/init.d/stst-shutdown``.
+#. Install the new stst once more, check the runlevels
+   (``rc-update show``), boot normally.
 
 Things to know:
 
 * In ``stst.mode=maint`` there is no overlay to take the checkpoints.
   If the fold fails there, the system runs on a partly folded root file
   system; repairing it is part of the maintenance. A later fold of the
-  remaining checkpoints overwrites changes made in that maintenance.
+  remaining checkpoints overwrites changes made in that maintenance (see
+  above).
 * After a boot with ``stst=off``, pending checkpoints are folded at the
   next active boot, also over changes made in the meantime.
 * Space: a fold needs room for the compressed checkpoint plus the

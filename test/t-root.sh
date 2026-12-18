@@ -161,7 +161,7 @@ fi
 # --- Commit of the root stack: checkpoint at shutdown, fold at boot -----
 
 # The shutdown: what OpenRC does with the service stst-checkpoint.
-rtCheckpoint='RC_SVCNAME=stst-checkpoint RC_GOINGDOWN=YES sh -c ". /src/openrc/stst-checkpoint.initd; start"; echo "checkpoint=$?" >/results/checkpoint'
+rtCheckpoint='RC_SVCNAME=stst-checkpoint RC_GOINGDOWN=YES sh -c "yesno() { [ \"\$1\" = YES ]; }; . /src/openrc/stst-checkpoint.initd; start"; echo "checkpoint=$?" >/results/checkpoint'
 
 rtFresh
 echo gone >"$rtFake/etc/gone"
@@ -202,12 +202,12 @@ if rtBoot 'ro stst.root=store=plain'; then
 	grep -q 'Comparing file contents' "$rtRes/console" && testFail "fold: content comparison without --force"
 fi
 
-# Without no_umounts, localmount has unmounted the upper at shutdown: the
-# checkpoint reports it instead of writing an empty delta.
+# If localmount has unmounted the upper at shutdown, the checkpoint reports
+# it instead of writing an empty delta.
 rtScript="echo x >/etc/x; umount -l /.stst-mnt/rw; $rtCheckpoint"
 if rtBoot 'stst.root=store=plain,commit=shutdown'; then
 	assertEq 'checkpoint=1' "$(cat "$rtRes/checkpoint")" "unmounted upper: service fails"
-	grep -q 'no_umounts' "$rtRes/script.out" || testFail "unmounted upper: hint"
+	grep -q 'localmount must not stop' "$rtRes/script.out" || testFail "unmounted upper: hint"
 	assertEq '' "$(rtDeltas)" "unmounted upper: no delta"
 fi
 
@@ -244,6 +244,19 @@ if [ $rtOk -eq 0 ]; then
 	grep -q '/.stst-mnt/.stst-delta.00001 ' "$rtRes/mountinfo" || testFail "failed fold: delta layer"
 	grep -q '^deltas *00001' "$rtRes/info" || testFail "failed fold: stst info"
 	assertEq '00001 ' "$(rtDeltas)" "failed fold: delta kept"
+fi
+
+# No rsync at all: reported before anything is changed, the delta stays.
+export RB_NO_RSYNC=1
+rtBoot 'stst.root=store=plain'
+rtOk=$?
+unset RB_NO_RSYNC
+if [ $rtOk -eq 0 ]; then
+	rtConsole 'rsync not found' "no rsync"
+	rtConsole 'Fold not started' "no rsync"
+	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "no rsync: stack"
+	assertEq '00001 ' "$(rtDeltas)" "no rsync: delta kept"
+	[ -e "$rtFake/.stst-tmp" ] && testFail "no rsync: /.stst-tmp left"
 fi
 
 # stst=off keeps still, also with a pending delta.
@@ -285,11 +298,53 @@ if rtBoot 'stst.root=store=plain'; then
 	assertEq '' "$(rtDeltas)" "force: request gone after the checkpoint"
 fi
 
+# Started by hand, the service must fail: OpenRC would skip it at shutdown.
+rtScript=$(printf '%s' "$rtCheckpoint" | sed 's/RC_GOINGDOWN=YES/RC_GOINGDOWN=/')
+if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+	assertEq 'checkpoint=1' "$(cat "$rtRes/checkpoint")" "by hand: service fails"
+	assertEq '' "$(rtDeltas)" "by hand: no delta"
+fi
+
 # --force without changes: an empty delta, reported.
 rtScript="/src/sbin/stst commit / --force; $rtCheckpoint"
 if rtBoot 'stst.root=store=plain'; then
 	grep -q 'the forced checkpoint is empty' "$rtRes/script.out" || testFail "empty force: message"
 	assertEq '00001 ' "$(rtDeltas)" "empty force: delta written"
+fi
+
+# rsync only in the new state: the fold runs the one of the view with its
+# libraries. The root file system of this boot has none.
+if command -v ldd >/dev/null; then
+	rtFresh
+	rtRsync=$(command -v rsync)
+	for rtFile in $rtRsync $(ldd "$rtRsync" | grep -o '/[^ :)]*' | sort -u); do
+		# Directories like /lib may be links into /usr.
+		rtDir=$(readlink -f "${rtFile%/*}")
+		mkdir -p "$rtFake/pkg$rtDir" && cp -L "$rtFile" "$rtFake/pkg$rtDir/"
+	done
+	# glibc finds libraries outside the default directories with its cache.
+	if [ -r /etc/ld.so.cache ]; then
+		mkdir -p "$rtFake/pkg/etc" && cp /etc/ld.so.cache "$rtFake/pkg/etc/"
+	fi
+	# The paths below /usr and /lib are bind mounts of the host in the
+	# test; write the files into the upper below them.
+	rtScript="echo new >/etc/new; cp -a /pkg/. /.stst-mnt/rw/upper/; $rtCheckpoint"
+	if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+		assertEq '00001 ' "$(rtDeltas)" "rsync in the delta: delta written"
+		unsquashfs -l "$rtFake/.stst-delta.00001" | grep -q '/etc/new$' ||
+			testFail "rsync in the delta: delta incomplete"
+	fi
+	rtScript=
+	export RB_NO_RSYNC=1
+	rtBoot 'stst.root=store=plain'
+	rtOk=$?
+	unset RB_NO_RSYNC
+	if [ $rtOk -eq 0 ]; then
+		assertEq new "$(cat "$rtFake/etc/new" 2>/dev/null)" "rsync in the delta: folded"
+		assertEq '' "$(rtDeltas)" "rsync in the delta: delta removed"
+		assertEq 755 "$(stat -c %a "$rtFake/proc")" "rsync in the delta: /proc untouched"
+		[ -x "$rtFake$(readlink -f "$rtRsync")" ] || testFail "rsync in the delta: rsync itself folded"
+	fi
 fi
 
 testDone

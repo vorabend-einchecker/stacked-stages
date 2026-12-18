@@ -206,12 +206,21 @@ rootFoldView() {
 		fi
 		lowers=$mp:$lowers
 	done
-	mount -n -t overlay -o "ro,lowerdir=$lowers$rootMnt/w" stst-fold "$rootMnt/view"
+	mount -n -t overlay -o "ro,lowerdir=$lowers$rootMnt/w" stst-fold "$rootMnt/view" &&
+		mount -n --bind "$rootMnt/w" "$rootMnt/view$rootMnt" &&
+		rootFoldProc
 }
 
 # rootFoldUmount: unmount what rootFoldView mounted.
+# rootFoldProc: /proc in the view, for rsync there: chmod of older musl
+# versions needs /proc/self/fd (Alpine 3.12).
+rootFoldProc() {
+	[ ! -d "$rootMnt/view/proc" ] || mount -n --bind /proc "$rootMnt/view/proc"
+}
 rootFoldUmount() {
 	local d
+	umount "$rootMnt/view/proc" 2>/dev/null
+	umount "$rootMnt/view$rootMnt" 2>/dev/null
 	umount "$rootMnt/view" 2>/dev/null
 	for d in $(rootDeltas /); do
 		umount "$rootMnt/${d##*/}" 2>/dev/null
@@ -235,11 +244,39 @@ rootFoldChecksum() {
 	return 1
 }
 
-rootFoldRun() {
-	if [ -n "$rootFoldSum" ]; then
-		deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp" --checksum
+# rootFoldRsync: select the rsync for the fold, before anything is changed.
+#
+# The rsync of the view comes first: it is the state the system is going to
+# have, with the latest updates and the matching libraries, and it may
+# exist only in a delta. It runs with the view as root; the root file
+# system is bound to $rootMnt there. The rsync of the root file system is
+# the fallback, e.g. if a delta removes rsync.
+rootFoldRsync() {
+	if chroot "$rootMnt/view" rsync --version >/dev/null 2>&1; then
+		deltaRsync="chroot $rootMnt/view rsync"
+		rootFoldFrom=
+		rootFoldTo=$rootMnt
+	elif rsync --version >/dev/null 2>&1; then
+		einfo "No usable rsync in the new state, taking the one of the root file system"
+		deltaRsync=rsync
+		rootFoldFrom=$rootMnt/view
+		rootFoldTo=$rootMnt/w
 	else
-		deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp"
+		eerror "rsync not found, neither in the deltas nor in the root file system"
+		return 1
+	fi
+}
+rootFoldFrom=
+rootFoldTo=
+# Set as soon as the fold may have changed the root file system.
+rootFoldBegun=
+# /proc is excluded: rsync would copy the attributes of the mounted one.
+rootFoldRun() {
+	rootFoldBegun=1
+	if [ -n "$rootFoldSum" ]; then
+		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc --checksum
+	else
+		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc
 	fi || return 1
 	faultPoint foldDone
 	if [ "${STST_FAULT_FAIL:-}" = fold ]; then
@@ -275,9 +312,11 @@ rootFold() {
 		einfo "Comparing file contents (fold.checksum=$1), reading the whole root file system"
 	fi
 	rc=0
+	rootFoldBegun=
 	if [ -n "$(rootDeltas /)" ]; then
 		if mkdir /.stst-tmp && rootMkMnt &&
 			rootStep "Mounting the deltas over the root file system" rootFoldView &&
+			rootFoldRsync &&
 			rootStep "Folding $(rootDeltas / | sed 's|.*/||' | tr '\n' ' ' | sed 's/ $//') into the root file system" \
 				rootFoldRun; then
 			rootFoldUmount
@@ -287,6 +326,7 @@ rootFold() {
 			rm -rf /.stst-tmp
 		else
 			rootFoldUmount
+			[ -n "$rootFoldBegun" ] || rm -rf /.stst-tmp
 			rc=1
 		fi
 	fi
@@ -296,7 +336,11 @@ rootFold() {
 	fi
 	if [ $rc -ne 0 ]; then
 		rootLog "fold failed, pending: $(rootDeltas / | tr '\n' ' ')"
-		ewarn "Fold failed; the root file system is partly folded, the deltas stay"
+		if [ -n "$rootFoldBegun" ]; then
+			ewarn "Fold failed; the root file system is partly folded, the deltas stay"
+		else
+			ewarn "Fold not started; the root file system is unchanged, the deltas stay"
+		fi
 	fi
 	return $rc
 }
@@ -341,7 +385,7 @@ rootCheckpointSteps() {
 	if ! coreIsMountType "$stackUpperPath" tmpfs || [ ! -d "$upper" ] ||
 		[ -z "$(coreMountsAt "$stackLower")" ]; then
 		eerror "$stackUpperPath or $stackLower is not mounted any more"
-		eerror "Exclude them from unmounting: no_umounts=\"/.stst-mnt|/.stst-mnt/.*\" in /etc/conf.d/localmount"
+		eerror "localmount must not stop before the checkpoint: stst-checkpoint belongs in the shutdown runlevel (rc-update -u updates the dependencies)"
 		return 1
 	fi
 	# A request with stst commit wins over everything, like a commit
@@ -600,6 +644,19 @@ rootAssemble() {
 	return 1
 }
 
+# rootConsole <dev directory>: connect the standard streams to the console
+# device, for the init that is started next.
+#
+# With console=<tty> on the kernel command line, the Alpine initramfs opens
+# <tty> itself for the init. When killprocs ends the getty on the same tty
+# at shutdown, the kernel hangs up all its open descriptors, and no service
+# of the shutdown runlevel can be seen any more. /dev/console is exempt.
+# The check runs in a subshell: a failed redirection would end PID 1.
+rootConsole() {
+	[ -t 1 ] && (: <>"$1/console") 2>/dev/null || return 0
+	exec 0<>"$1/console" 1>&0 2>&0
+}
+
 # rootFail <onerror> <init> [<arguments>...]: after a failed assembly.
 rootFail() {
 	local onerror init
@@ -618,6 +675,7 @@ rootFail() {
 		;;
 	*)
 		ewarn "Root stack not assembled, booting the original root file system"
+		rootConsole /dev
 		exec "$init" "$@"
 		;;
 	esac
@@ -663,6 +721,7 @@ rootMain() {
 	if [ "$(rootParam stst.mode)" = maint ]; then
 		einfo "Maintenance (stst.mode=maint), starting $init on the root file system as mounted"
 		rootLog "maintenance, starting $init"
+		rootConsole /dev
 		[ -n "$procOwn" ] && umount /proc
 		exec "$init" "$@"
 	fi
@@ -685,5 +744,6 @@ rootMain() {
 		rootFail "$onerror" "$init" "$@"
 	fi
 	umount -l ".$rootMnt/old" 2>/dev/null && rmdir ".$rootMnt/old" 2>/dev/null
+	rootConsole ./dev
 	exec chroot . "$init" "$@"
 }

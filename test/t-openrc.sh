@@ -105,8 +105,8 @@ orSvcName=stst
 assertStatus 1 "service without stack name" svcQuiet start
 unset orSvcName
 
-# stst-shutdown: stacks managed by mount, innermost first; stacks managed
-# by OpenRC are left to their service.
+# stst-shutdown: the stacks managed by mount, and as a fallback those
+# managed by OpenRC whose service did not unmount them.
 assertStatus 0 "start for shutdown test" svcQuiet start
 mkdir -p "$orBase/mtarget"
 echo M >"$orBase/mtarget/file"
@@ -116,6 +116,7 @@ echo M >"$orBase/mtarget/file"
 		stackSetup && stackInit && stackMount
 ) >/dev/null 2>&1 || testFail "mount-managed stack for the shutdown test"
 echo N >"$orBase/mtarget/file"
+echo F >"$orBase/target/file"
 
 # shutdown <RC_GOINGDOWN>
 shutdown() {
@@ -124,15 +125,31 @@ shutdown() {
 		RC_GOINGDOWN=$1
 		# shellcheck source=../openrc/stst-shutdown.initd
 		. "$TEST_TOPDIR/openrc/stst-shutdown.initd"
-		stop
+		# From OpenRC's functions.sh.
+		yesno() {
+			case $1 in
+			[Yy][Ee][Ss]) return 0 ;;
+			esac
+			return 1
+		}
+		start
 	)
 }
-assertStatus 0 "stst-shutdown without going down" shutdown NO
+# Must fail: OpenRC skips a started service at shutdown.
+assertStatus 1 "stst-shutdown without going down" shutdown NO
+assertStatus 1 "stst-shutdown without RC_GOINGDOWN" shutdown ''
 stackFindMounted mst >/dev/null || testFail "stst-shutdown unmounted without going down"
-assertStatus 0 "stst-shutdown" shutdown YES
+orOut=$(shutdown YES 2>&1) || testFail "stst-shutdown: $orOut"
 stackFindMounted mst >/dev/null && testFail "stst-shutdown left the stack mounted"
-stackFindMounted svc >/dev/null || testFail "stst-shutdown unmounted a stack managed by OpenRC"
+stackFindMounted svc >/dev/null && testFail "stst-shutdown left the stack managed by OpenRC mounted"
+case $orOut in
+*'svc is still mounted'*) ;;
+*) testFail "stst-shutdown: no message about the fallback: $orOut" ;;
+esac
+case $orOut in
+*'mst is still mounted'*) testFail "stst-shutdown: fallback reported for a stack managed by mount" ;;
+esac
+assertEq 00005 "$(orInfo current)" "stst-shutdown committed the stack managed by OpenRC"
 assertEq gen/00002.sqfs "$(readlink "$orBase/mstore/current")" "stst-shutdown committed"
-assertStatus 0 "stop after shutdown test" svcQuiet stop
 
 testDone

@@ -11,7 +11,8 @@
 # namespace only. "ro" on the command line mounts the fake root read-only
 # before the boot, like the kernel would. The test init /testinit writes
 # what it sees to /results and then runs /results/script, if there is one.
-# STST_FAULT and STST_FAULT_FAIL are passed on.
+# STST_FAULT and STST_FAULT_FAIL are passed on. With RB_NO_RSYNC, the
+# rsync of the host is hidden.
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -47,6 +48,9 @@ mkdir -p "$rbRoot/proc" "$rbRoot/dev" "$rbRoot/etc" "$rbRoot/tmp" \
 if [ -d /etc/alternatives ]; then
 	mkdir -p "$rbRoot/etc/alternatives" &&
 		mount --bind /etc/alternatives "$rbRoot/etc/alternatives" || exit 1
+fi
+if [ -n "${RB_NO_RSYNC:-}" ]; then
+	mount --bind /dev/null "$rbRoot$(readlink -f "$(command -v rsync)")" || exit 1
 fi
 mount --rbind /dev "$rbRoot/dev" &&
 	mount --bind "$rbRes" "$rbRoot/results" &&

@@ -154,17 +154,67 @@ Whether a commit happens depends on ``commit=`` (``shutdown`` commits,
    changes explicitly with ``stst discard kernel-src``.
 
 At shutdown, ``localmount`` would unmount the stacks like plain file
-systems, without commit. The service ``stst-shutdown`` unmounts them the
-stst way before, innermost first::
+systems, without commit. The service ``stst-shutdown`` keeps ``localmount``
+from doing that and unmounts them the stst way, innermost first::
 
-   rc-update add stst-shutdown boot
-   rc-service stst-shutdown start
+   rc-update add stst-shutdown shutdown
 
-OpenRC stops only started services at shutdown, so start it once after
-adding it. It handles stacks managed by mount only; a stack managed by OpenRC is
-unmounted by its own service, the root stack is left to ``mount-ro``. If a
-stack is still in use at that point (a login, for example), the commit is
-refused and reported.
+It runs after ``killprocs``: a forgotten login in a stack does not prevent
+the commit, because it has been ended by then. See `Shutdown`_.
+
+
+Shutdown
+========
+
+OpenRC stops all services first and then *starts* the services of the
+``shutdown`` runlevel. Both stst services belong there::
+
+   rc-update add stst-shutdown shutdown
+   rc-update add stst-checkpoint shutdown    # only with a root stack
+
+The order at shutdown:
+
++---------------------+--------------------------------------------------+
+| Step                | What happens to the stacks                       |
++=====================+==================================================+
+| services stop       | ``stst.<name>`` commits and unmounts its stack;  |
+|                     | refused if the stack is in use. ``localmount``   |
+|                     | is not stopped, because the two stst services    |
+|                     | need it.                                         |
++---------------------+--------------------------------------------------+
+| ``killprocs``       | ends all remaining processes                     |
++---------------------+--------------------------------------------------+
+| ``savecache``       |                                                  |
++---------------------+--------------------------------------------------+
+| ``stst-shutdown``   | commits and unmounts all stacks still mounted,   |
+|                     | except ``/``: those managed by mount, and as a   |
+|                     | fallback those whose service failed to stop      |
++---------------------+--------------------------------------------------+
+| ``stst-checkpoint`` | saves the changes of the root stack; unmounts    |
+|                     | nothing (see ``doc/rootfs.rst``)                 |
++---------------------+--------------------------------------------------+
+| ``mount-ro``        | unmounts the rest or makes it read-only          |
++---------------------+--------------------------------------------------+
+
+Things to know:
+
+* Do not add the two services to another runlevel: OpenRC skips a service
+  at shutdown that counts as started. Started by hand, they refuse to run
+  for the same reason. If ``stst-shutdown`` was in the ``boot`` runlevel
+  (earlier versions)::
+
+     rc-update del stst-shutdown boot
+     rc-service stst-shutdown zap
+
+* ``localmount`` unmounts nothing at shutdown any more; ``mount-ro`` does
+  it. Some services that ``localmount`` uses (``modules``, ``lvm``,
+  ``swclock``) are started again for a moment.
+* ``/var/log/rc.log`` ends before the ``shutdown`` runlevel. Messages of
+  the two services are on the console only. If they are missing there,
+  although the services run: with ``console=<tty>`` and a login on the same
+  tty, the Alpine initramfs connects init to the tty itself, and the end
+  of ``getty`` cuts it off. With an active root stack, ``stst-init``
+  connects init to ``/dev/console``, which is not affected.
 
 
 Stacks managed by OpenRC

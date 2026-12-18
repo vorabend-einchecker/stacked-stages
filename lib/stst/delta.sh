@@ -41,7 +41,9 @@ deltaBuild() {
 # Makes <tree> equal to the OverlayFS view <view>. <tmp> is a directory
 # below <tree> (same mount, so that rsync replaces files by rename; a
 # rename across two mounts of the same file system fails). Names /.stst-*
-# belong to stst and are left alone. Further arguments go to rsync (tests).
+# belong to stst and are left alone. Further arguments go to rsync.
+# $deltaRsync is the command to run as rsync (see rootFoldRsync); all paths
+# are as that command sees them.
 #
 # The configuration:
 #   -a -H -A -X      everything: hard links, ACLs, xattrs (OverlayFS hides
@@ -51,12 +53,14 @@ deltaBuild() {
 #   --temp-dir       new files are written there and renamed into place;
 #                    leftovers of a crash stay out of the tree
 #   -x               the view and the tree have no submounts; a safeguard
+deltaRsync=rsync
 deltaFold() {
 	local view tree tmp
 	view=$1
 	tree=$2
 	tmp=$3
 	shift 3
-	rsync -aHAXx --numeric-ids --delete --force \
+	# shellcheck disable=SC2086
+	$deltaRsync -aHAXx --numeric-ids --delete --force \
 		--temp-dir="$tmp" --exclude='/.stst-*' "$@" "$view/" "$tree/"
 }
