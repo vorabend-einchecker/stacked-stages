@@ -342,6 +342,7 @@ if command -v ldd >/dev/null; then
 	if [ $rtOk -eq 0 ]; then
 		assertEq new "$(cat "$rtFake/etc/new" 2>/dev/null)" "rsync in the delta: folded"
 		assertEq '' "$(rtDeltas)" "rsync in the delta: delta removed"
+		assertEq 755 "$(stat -c %a "$rtFake/proc")" "rsync in the delta: /proc untouched"
 		[ -x "$rtFake$(readlink -f "$rtRsync")" ] || testFail "rsync in the delta: rsync itself folded"
 	fi
 fi

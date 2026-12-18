@@ -207,12 +207,19 @@ rootFoldView() {
 		lowers=$mp:$lowers
 	done
 	mount -n -t overlay -o "ro,lowerdir=$lowers$rootMnt/w" stst-fold "$rootMnt/view" &&
-		mount -n --bind "$rootMnt/w" "$rootMnt/view$rootMnt"
+		mount -n --bind "$rootMnt/w" "$rootMnt/view$rootMnt" &&
+		rootFoldProc
 }
 
 # rootFoldUmount: unmount what rootFoldView mounted.
+# rootFoldProc: /proc in the view, for rsync there: chmod of older musl
+# versions needs /proc/self/fd (Alpine 3.12).
+rootFoldProc() {
+	[ ! -d "$rootMnt/view/proc" ] || mount -n --bind /proc "$rootMnt/view/proc"
+}
 rootFoldUmount() {
 	local d
+	umount "$rootMnt/view/proc" 2>/dev/null
 	umount "$rootMnt/view$rootMnt" 2>/dev/null
 	umount "$rootMnt/view" 2>/dev/null
 	for d in $(rootDeltas /); do
@@ -263,12 +270,13 @@ rootFoldFrom=
 rootFoldTo=
 # Set as soon as the fold may have changed the root file system.
 rootFoldBegun=
+# /proc is excluded: rsync would copy the attributes of the mounted one.
 rootFoldRun() {
 	rootFoldBegun=1
 	if [ -n "$rootFoldSum" ]; then
-		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --checksum
+		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc --checksum
 	else
-		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp"
+		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc
 	fi || return 1
 	faultPoint foldDone
 	if [ "${STST_FAULT_FAIL:-}" = fold ]; then

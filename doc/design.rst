@@ -1550,7 +1550,10 @@ Fold (in ``stst-init``)
          OverlayFS read-only, alle Deltas über ``w``
          (``lowerdir=delta.N:…:delta.1:w``)
 
-      ``w`` liegt zusätzlich per Bind auf ``view/.stst-mnt``.
+      ``w`` liegt zusätzlich per Bind auf ``view/.stst-mnt``, ``/proc``
+      auf ``view/proc`` (ältere musl-Versionen brauchen für ``chmod``
+      ``/proc/self/fd``, etwa Alpine 3.12). Vom Abgleich ist ``/proc``
+      ausgenommen.
    #. ``rsync`` auswählen, bevor etwas geändert wird. Vorgabe: das aus der
       Sicht, denn sie ist der beabsichtigte Stand mit den neuesten Updates
       und den passenden Bibliotheken; ``rsync`` darf auch nur in einem
@@ -1564,7 +1567,7 @@ Fold (in ``stst-init``)
          chroot /.stst-mnt/view \
          rsync -aHAXx --numeric-ids --delete --force \
                --temp-dir=/.stst-mnt/.stst-tmp --exclude='/.stst-*' \
-               / /.stst-mnt/
+               --exclude=/proc / /.stst-mnt/
 
       ``-aHAX``: alles, mit harten Links, ACLs und Xattrs (OverlayFS
       verbirgt seine eigenen ``trusted.overlay.*`` in der Sicht).
