@@ -59,7 +59,8 @@ Requirements
 * The kernel module ``overlay``, built in or loadable from the root file
   system; for committing the root also ``loop`` and ``squashfs``.
 * For committing the root: ``mksquashfs`` (``squashfs-tools``) and
-  ``rsync``. Install ``rsync`` before the first checkpoint.
+  ``rsync`` (3.2.4 or later recommended, see `Committing the root`_).
+  Install ``rsync`` before the first checkpoint.
 * An initramfs, if there is one, must pass ``init=`` on. Alpine
   ``mkinitfs`` does (checked on a Raspberry Pi with the root on LVM).
 
@@ -241,6 +242,14 @@ time at boot. The fold changes the root file system in place: it is not
 atomic, but it can be repeated. If the power fails during a fold, the
 next boot simply runs it again.
 
+``rsync --fsync`` puts every file on the medium before it takes the place of
+the old one. This needs ``rsync`` 3.2.4 or later. An older one works, too,
+with a warning: a power loss during the fold can then leave files without
+content, and in the worst case a system that does not boot.
+
+After the fold, ``stst-init`` starts itself again, because the fold may have
+replaced the shell and the libraries it runs with.
+
 If a fold fails (a damaged checkpoint, a full file system), the
 checkpoints stay, and the overlay is assembled with them as additional
 lower layers. They hide whatever the fold had done halfway, so the
@@ -254,6 +263,47 @@ to have, together with its libraries. So the latest update is used, and an
 of a checkpoint. Only if the view has no working ``rsync``, the one of the
 root file system is used. If there is none at all, the fold does not
 start, and nothing is changed.
+
+When to commit
+--------------
+
+While the system runs, all writes go to the RAM, whatever is chosen here.
+A power loss always discards them, and the system starts again from the
+last committed state. The choice is only about an orderly shutdown or
+reboot:
+
++------------------------+------------------------------+------------------------------+
+|                        | ``commit=shutdown``          | ``commit=manual``            |
++========================+==============================+==============================+
+| A reboot               | keeps the changes            | discards the changes         |
++------------------------+------------------------------+------------------------------+
+| To get the other       | ``/.stst-nocommit-once``     | ``stst commit /`` or         |
+| behaviour once         | (file)                       | ``/.stst-commit-once``       |
++------------------------+------------------------------+------------------------------+
+| What is kept           | everything since the last    | only what was asked for;     |
+|                        | boot, also log files and     | at that time also everything |
+|                        | the like                     | since the last boot          |
++------------------------+------------------------------+------------------------------+
+| Writes to the medium   | once per reboot, collected   | only for requested commits   |
++------------------------+------------------------------+------------------------------+
+| Boot time              | with a fold after each       | with a fold only after a     |
+|                        | orderly reboot; not after a  | requested commit             |
+|                        | power loss                   |                              |
++------------------------+------------------------------+------------------------------+
+| A forgotten commit     | impossible                   | loses the changes            |
++------------------------+------------------------------+------------------------------+
+| An unwanted change     | is kept, unless suppressed   | is gone after the reboot     |
++------------------------+------------------------------+------------------------------+
+
+Two typical uses:
+
+* A system that runs for months and sees a power loss more often than a
+  reboot. Here a reboot is maintenance, done by an admin on purpose, and
+  ``commit=shutdown`` makes it the moment at which the work is saved. The
+  medium is spared all the same: months of writes in the RAM become a
+  single one.
+* A sealed system that is to start from the same state every time.
+  ``commit=manual`` makes every change of that state an explicit decision.
 
 Setting it up
 -------------
