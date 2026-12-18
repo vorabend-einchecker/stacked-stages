@@ -17,17 +17,15 @@
 #
 #   rc-update add stst-checkpoint shutdown
 #
-# localmount must leave /.stst-mnt mounted at shutdown, in
-# /etc/conf.d/localmount:
-#
-#   no_umounts="/.stst-mnt|/.stst-mnt/.*"
-#
 # SPDX-License-Identifier: GPL-2.0-only
 
 description="Save the changes of the root stack as checkpoint for the fold at the next boot"
 
+# need localmount: OpenRC does not stop a service that a service of the
+# shutdown runlevel needs. So localmount leaves /.stst-mnt mounted.
 depend() {
-	after killprocs savecache
+	need localmount
+	after killprocs savecache stst-shutdown
 	before mount-ro
 }
 
@@ -42,11 +40,12 @@ STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
 . "$STST_LIBDIR/root.sh"
 
 start() {
+	# Fail here: a service that counts as started is skipped at shutdown.
+	if ! yesno "${RC_GOINGDOWN:-no}"; then
+		eerror "Not going down, no checkpoint (stst commit / requests one)"
+		return 1
+	fi
 	ststProg=$RC_SVCNAME
 	coreMsgInit
-	case ${RC_GOINGDOWN:-} in
-	[Yy][Ee][Ss] | [Tt][Rr][Uu][Ee] | [Oo][Nn] | 1) ;;
-	*) ewarn "Not going down: the checkpoint is taken while the system runs" ;;
-	esac
 	rootCheckpoint
 }

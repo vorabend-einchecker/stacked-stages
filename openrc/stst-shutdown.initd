@@ -3,31 +3,38 @@
 # The variables are evaluated by openrc-run.
 # shellcheck disable=SC2034
 #
-# stst - Stacked Stages, unmounting of the stacks managed by mount at
+# stst - Stacked Stages, unmounting of all stacks but the root stack at
 # shutdown
 #
 # Stacks managed by mount (fstab, mount -o) have no service of their own.
 # At shutdown, localmount would unmount them like any file system: the
 # changes would be lost without the commit that commit=shutdown or a
-# signal file asks for. This service is stopped before localmount and
-# unmounts these stacks the stst way, innermost first.
+# signal file asks for. This service is started in the shutdown runlevel,
+# when killprocs has ended all users, and unmounts these stacks the stst
+# way, innermost first.
 #
-# Stacks managed by OpenRC are unmounted by their own service stst.<name>;
-# the root stack is left alone, mount-ro makes it read-only.
+# Stacks managed by OpenRC are unmounted by their own service stst.<name>,
+# before killprocs. If that failed (a login in the stack, for example),
+# the stack is still mounted here and is unmounted as a fallback.
 #
-#   rc-update add stst-shutdown boot
+# The root stack is left alone: stst-checkpoint saves its changes, and
+# mount-ro makes it read-only.
+#
+#   rc-update add stst-shutdown shutdown
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
-description="Unmount the stacks managed by mount at shutdown, with commit according to their settings"
+description="Unmount the stacks at shutdown, with commit according to their settings"
 
-# before *: OpenRC stops services in the reverse order of their start, so
-# this service stops after all others that do not need it, as late as
-# possible before localmount.
+# need localmount: OpenRC does not stop a service that a service of the
+# shutdown runlevel needs. So localmount leaves the stacks and their stores
+# mounted until here; mount-ro takes care of the file systems afterwards.
+# before stst-checkpoint: a store on / has to be written before the
+# checkpoint of the root stack.
 depend() {
 	need localmount
-	after modules
-	before '*'
+	after killprocs savecache
+	before mount-ro stst-checkpoint
 }
 
 STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
@@ -38,10 +45,6 @@ STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
 # shellcheck source=../lib/stst/stack.sh
 . "$STST_LIBDIR/stack.sh"
 
-start() {
-	return 0
-}
-
 # ststShutdownList: "<target> <name>" of all mounted stacks with a
 # runtime record, innermost target first.
 ststShutdownList() {
@@ -49,7 +52,7 @@ ststShutdownList() {
 	for name in $(stackMountedNames | sort -u); do
 		rec=$(stackRecordFile "$name")
 		if [ ! -r "$rec" ]; then
-			ewarn "No runtime record for the mounted stack $name, left to localmount"
+			ewarn "No runtime record for the mounted stack $name, left to mount-ro"
 			continue
 		fi
 		while IFS= read -r line; do
@@ -60,18 +63,16 @@ ststShutdownList() {
 	done | sort -r
 }
 
-stop() {
+start() {
 	local target name rc
-	case ${RC_GOINGDOWN:-} in
-	[Yy][Ee][Ss] | [Tt][Rr][Uu][Ee] | [Oo][Nn] | 1) ;;
-	*)
-		einfo "Not going down, the stacks stay mounted"
-		return 0
-		;;
-	esac
+	# Fail here: a service that counts as started is skipped at shutdown.
+	if ! yesno "${RC_GOINGDOWN:-no}"; then
+		eerror "Not going down, the stacks stay mounted"
+		return 1
+	fi
 	ststProg=$RC_SVCNAME
 	coreMsgInit
-	einfo "Unmounting the stacks managed by mount"
+	einfo "Unmounting the remaining stacks"
 	eindent
 	rc=0
 	for target in $(ststShutdownList | tr ' ' :); do
@@ -82,7 +83,8 @@ stop() {
 			rc=1
 			continue
 		}
-		[ "$STST_MANAGED_BY" = mount ] || continue
+		[ "$STST_MANAGED_BY" = mount ] ||
+			ewarn "$name is still mounted, its service did not unmount it"
 		stackSetup && stackUmount || rc=1
 	done
 	eoutdent
