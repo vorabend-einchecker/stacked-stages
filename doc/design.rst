@@ -1244,19 +1244,21 @@ OpenRC-Services
    Varianten sind daher eigene Kommandos.
 
 ``stst-shutdown``
-   Dienst im Boot-Runlevel mit ``need localmount``; er wird also vor
-   ``localmount`` gestoppt, und nur beim Herunterfahren
-   (``RC_GOINGDOWN``) tut sein ``stop`` etwas. Er hängt alle gemounteten
-   Stapel aus, die durch mount verwaltet werden, innerste zuerst, anhand
-   ihres Laufzeitdatensatzes: Commit gemäß ``commit=`` und
-   Signaldateien. Stapel, die durch OpenRC verwaltet werden, hängt ihr
-   eigener Dienst ``stst.<name>`` aus. Den Root-Stapel lässt er in Ruhe;
-   ``mount-ro`` macht ihn read-only.
+   Shutdown-Runlevel, nach ``killprocs`` und ``savecache``, vor
+   ``stst-checkpoint`` und ``mount-ro``. Er hängt alle noch gemounteten
+   Stapel außer ``/`` aus, innerste zuerst, anhand ihres
+   Laufzeitdatensatzes: Commit gemäß ``commit=`` und Signaldateien.
+   Stapel, die durch OpenRC verwaltet werden, hängt ihr eigener Dienst
+   ``stst.<name>`` aus; ist dessen Stopp gescheitert (Stapel belegt),
+   übernimmt ``stst-shutdown`` sie als Rückfallebene, mit Meldung.
+   Den Root-Stapel lässt er in Ruhe. Begründung siehe `Dienste im
+   Shutdown-Runlevel`_.
 
 ``stst-checkpoint``
-   Shutdown-Runlevel, nach ``killprocs`` und ``savecache``, vor
-   ``mount-ro``. Checkpoint des Root-Stapels, siehe `Commit des
-   Root-Stapels`_.
+   Shutdown-Runlevel, nach ``stst-shutdown``, vor ``mount-ro``.
+   Checkpoint des Root-Stapels, siehe `Commit des Root-Stapels`_. Hängt
+   nichts aus. Nach ``stst-shutdown``, weil ein Store auf ``/`` seine neue
+   Generation in den Root-Stapel schreibt.
 
 ``stst-validate``
    Default-Runlevel, spät. Setzt ``valid`` für Stapel mit
@@ -1265,6 +1267,51 @@ OpenRC-Services
 ``stst-init``
    ``init=``-Wrapper für den Root-Stapel (siehe unten); gehört zur
    Verwaltung durch mount.
+
+Dienste im Shutdown-Runlevel
+----------------------------
+
+Am Quelltext von OpenRC 0.64.3 und im Versuch (Alpine-Paket) geprüft:
+
+* Beim Herunterfahren stoppt OpenRC alle laufenden Dienste und *startet*
+  danach die des Shutdown-Runlevels. Dort zählt also ``start``, nicht
+  ``stop``.
+* Ein Dienst, der schon als gestartet gilt, wird weder gestoppt noch
+  gestartet. Deshalb gehören ``stst-shutdown`` und ``stst-checkpoint`` in
+  keinen anderen Runlevel, und ``start`` scheitert mit ``return 1``, wenn
+  das System nicht herunterfährt.
+* ``need localmount``: OpenRC stoppt keinen Dienst, den ein noch zu
+  startender braucht. ``localmount`` bleibt also aktiv, die Stapel und
+  ihre Stores bleiben bis hierher gemountet. ``mount-ro`` hängt danach
+  aus oder schaltet auf read-only. Nebenwirkung: Dienste, die
+  ``localmount`` benutzt (``modules``, ``lvm``, ``swclock``), starten
+  kurz noch einmal.
+
+Verworfen:
+
+* Boot-Runlevel mit ``need localmount``: Auf ``stst-shutdown`` verweist
+  niemand, es wird daher (alphabetisch spät) als Erstes gestoppt. In jedem
+  Fall liegt der Stopp vor ``killprocs``: Ein vergessener Login verhindert
+  den Commit, und ``localmount`` verwirft danach die Änderungen.
+* ``before '*'``: wirkungslos. ``*`` ist kein Schlüsselwort von OpenRC,
+  sondern wird in ``gendepends.sh`` von der Shell zu den Namen in
+  ``/etc/init.d`` expandiert; die Anführungszeichen verhindern das.
+* ``before *``: erzeugt Zyklen, beim Boot ``cannot start stst-shutdown as
+  fsck would not start``.
+* ``rc_keyword="-shutdown"`` oder ``no_umounts`` in
+  ``/etc/conf.d/localmount``: funktioniert, ist aber eine fremde
+  Konfigurationsdatei. Fehlt die Zeile, gehen Änderungen still verloren.
+
+Konsole
+-------
+
+Mit ``console=<tty>`` startet das Alpine-Initramfs Init über ``switch_root
+-c /dev/<tty>``. Beendet ``killprocs`` das ``getty`` auf demselben tty,
+legt der Kernel dort auf (``vhangup``): Alle offenen Deskriptoren sind tot,
+auch die von Init, und der Shutdown-Runlevel ist nicht mehr zu sehen.
+``/dev/console`` ist davon ausgenommen. ``stst-init`` verbindet deshalb Init
+mit ``/dev/console``, wenn die Standardausgabe ein Terminal ist (Stapel,
+Wartung und Rückfall; nicht bei ``stst=off``, das nichts tut).
 
 
 Root-Stapel und Bootkette
@@ -1471,9 +1518,9 @@ Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
       Ohne Änderungen und ohne ``force`` kein Delta.
    #. Upper direkt lesen (``/.stst-mnt/rw/upper``), nie durch das Overlay.
       Das setzt voraus, dass ``localmount`` beim Herunterfahren
-      ``/.stst-mnt`` nicht aushängt: ``no_umounts`` bzw.
-      ``RC_NO_UMOUNTS``. Sonst ist der Upper nur noch im Overlay
-      erreichbar.
+      ``/.stst-mnt`` nicht aushängt; dafür sorgt ``need localmount`` (siehe
+      `Dienste im Shutdown-Runlevel`_). Sonst ist der Upper nur noch im
+      Overlay erreichbar.
    #. Nächste freie ``<seq>`` bestimmen, untere Schicht ``rw``.
    #. ``mksquashfs`` des Uppers ohne ``/.stst-*`` und ohne Signaldateien
       mit ``-once`` nach ``/.stst-delta.<seq>.part``. Bei ``force`` die
@@ -1503,11 +1550,21 @@ Fold (in ``stst-init``)
          OverlayFS read-only, alle Deltas über ``w``
          (``lowerdir=delta.N:…:delta.1:w``)
 
+      ``w`` liegt zusätzlich per Bind auf ``view/.stst-mnt``.
+   #. ``rsync`` auswählen, bevor etwas geändert wird. Vorgabe: das aus der
+      Sicht, denn sie ist der beabsichtigte Stand mit den neuesten Updates
+      und den passenden Bibliotheken; ``rsync`` darf auch nur in einem
+      Delta liegen. Geprüft wird mit ``rsync --version`` im ``chroot``.
+      Rückfall ist das ``rsync`` der Wurzel, etwa wenn ein Delta es
+      löscht. Fehlt es ganz, beginnt der Fold nicht, und die Meldung sagt
+      das auch. Restrisiko: ein ``rsync`` in der Sicht, das startet und
+      dann versagt; akzeptiert, dafür gibt es Wartung und ``stst=off``.
    #. ``rsync`` von ``view`` nach ``w``, alle Deltas in einem Durchgang::
 
+         chroot /.stst-mnt/view \
          rsync -aHAXx --numeric-ids --delete --force \
-               --temp-dir=/.stst-mnt/w/.stst-tmp --exclude='/.stst-*' \
-               /.stst-mnt/view/ /.stst-mnt/w/
+               --temp-dir=/.stst-mnt/.stst-tmp --exclude='/.stst-*' \
+               / /.stst-mnt/
 
       ``-aHAX``: alles, mit harten Links, ACLs und Xattrs (OverlayFS
       verbirgt seine eigenen ``trusted.overlay.*`` in der Sicht).
@@ -1960,14 +2017,15 @@ Folgt auf das Fundament, nutzt dieselbe Bibliothek.
 
 Nacharbeiten aus den Tests am RPi:
 
-* ``stst-shutdown`` wurde zu früh gestoppt (nur ``need localmount``,
-  daher vor ``dropbear``, ``crond``, ``syslog`` usw.). Jetzt zusätzlich
-  ``before '*'``: Die Stopp-Reihenfolge ist die Umkehrung der
-  Start-Reihenfolge, OpenRC unterstützt „``before *`` plus eigene
-  Abhängigkeit“ ausdrücklich. Am RPi zu bestätigen.
-* ``stst-shutdown`` gibt in ``stop`` immer eine Zeile aus (erledigt).
-* Benutzerdokumentation (erledigt): Nach ``rc-update add stst-shutdown
-  boot`` den Dienst auch starten; bei aktivem Root-Stapel gehen
+* ``stst-shutdown`` wurde im Boot-Runlevel zu früh gestoppt. Er läuft
+  jetzt im Shutdown-Runlevel (erledigt), siehe `Dienste im
+  Shutdown-Runlevel`_.
+* ``stst-shutdown`` gibt immer eine Zeile aus (erledigt).
+* Ausgaben im Shutdown-Runlevel waren auf der Konsole unsichtbar
+  (erledigt), siehe `Konsole`_.
+* Der Fold fand ein ``rsync`` nicht, das nur in einem Delta lag
+  (erledigt); Anleitung „maintenance twice“ in ``doc/rootfs.rst``.
+* Benutzerdokumentation (erledigt): Bei aktivem Root-Stapel gehen
   Konfigurationsänderungen beim Neustart verloren; ``fstab``.
 * ``stst info`` bei Stores ohne Generationen (``plain``): statt leerer
   Zeiger- und Generationszeilen ``generation  plain (in place)``
@@ -1990,12 +2048,8 @@ Umgesetzt:
 * Fold in ``stst-init`` vor dem Overlay, auch bei ``stst.mode=maint``:
   OverlayFS-Sicht und ``rsync``, alle Deltas in einem Durchgang.
 * Stapeln der Deltas nach einem gescheiterten Fold.
-* Schutz von ``/.stst-mnt`` vor ``localmount``: dokumentierte
-  Einstellung ``no_umounts`` in ``/etc/conf.d/localmount``; fehlt sie,
-  bricht der Checkpoint mit einem Hinweis darauf ab. Automatisch geht es
-  nicht: OpenRC filtert die Umgebung, ``RC_NO_UMOUNTS`` aus
-  ``stst-init`` käme bei ``localmount`` nicht an, und bei aktivem Stapel
-  sind Änderungen an ``/etc/conf.d`` flüchtig.
+* Schutz von ``/.stst-mnt`` vor ``localmount`` durch ``need localmount``
+  in ``stst-checkpoint``; ``no_umounts`` ist nicht mehr nötig.
 * Tests: Fold gegen die Sicht von OverlayFS, auch nach einem teilweisen
   Fold (``t-delta``),
   Zyklen aus Checkpoint und Fold über mehrere Boots einer Fake-Wurzel
