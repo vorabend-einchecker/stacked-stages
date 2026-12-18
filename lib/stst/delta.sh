@@ -52,15 +52,26 @@ deltaBuild() {
 #   --delete --force delete what the view hides, also directories
 #   --temp-dir       new files are written there and renamed into place;
 #                    leftovers of a crash stay out of the tree
+#   --fsync          every file is on the medium before it is renamed into
+#                    place. Without it, a power loss can leave files with
+#                    the right name, size and time, but without content:
+#                    the next boot may fail (shell, libc), and a repeated
+#                    fold takes them for complete. Needs rsync 3.2.4.
 #   -x               the view and the tree have no submounts; a safeguard
 deltaRsync=rsync
 deltaFold() {
-	local view tree tmp
+	local view tree tmp fsync
 	view=$1
 	tree=$2
 	tmp=$3
 	shift 3
+	fsync=--fsync
 	# shellcheck disable=SC2086
-	$deltaRsync -aHAXx --numeric-ids --delete --force \
+	if ! $deltaRsync --help 2>/dev/null | grep -q -e --fsync; then
+		ewarn "rsync without --fsync (older than 3.2.4): a power loss during the fold can damage files"
+		fsync=
+	fi
+	# shellcheck disable=SC2086
+	$deltaRsync $fsync -aHAXx --numeric-ids --delete --force \
 		--temp-dir="$tmp" --exclude='/.stst-*' "$@" "$view/" "$tree/"
 }
