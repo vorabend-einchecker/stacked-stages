@@ -203,14 +203,15 @@ if rtBoot 'ro stst.root=store=plain'; then
 fi
 
 # Leftovers of a checkpoint interrupted by a power loss, without any delta.
-mount -o remount,rw "$rtFake" && echo part >"$rtFake/.stst-delta.00003.part" &&
-	: >"$rtFake/.stst-delta.00003.checksum"
 rtScript=
-if rtBoot 'ro stst.root=store=plain'; then
-	rtConsole 'Removing the leftovers' "leftovers"
-	assertEq '' "$(cd "$rtFake" && ls -d .stst-delta.* 2>/dev/null)" "leftovers removed"
-	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "leftovers: then the stack"
-fi
+for rtLeft in part checksum; do
+	mount -o remount,rw "$rtFake" && echo left >"$rtFake/.stst-delta.00003.$rtLeft"
+	if rtBoot 'ro stst.root=store=plain'; then
+		rtConsole 'Removing the leftovers' "leftover .$rtLeft"
+		assertEq '' "$(cd "$rtFake" && ls -d .stst-delta.* 2>/dev/null)" "leftover .$rtLeft removed"
+		assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "leftover .$rtLeft: then the stack"
+	fi
+done
 
 # If localmount has unmounted the upper at shutdown, the checkpoint reports
 # it instead of writing an empty delta.

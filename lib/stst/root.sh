@@ -292,8 +292,11 @@ rootFoldRun() {
 # rootFoldPending: deltas to fold, or leftovers of an interrupted
 # checkpoint or fold to remove.
 rootFoldPending() {
-	[ -n "$(rootDeltas /)" ] || [ -d /.stst-tmp ] ||
-		ls /.stst-delta.*.part /.stst-delta.*.checksum >/dev/null 2>&1
+	local f
+	for f in /.stst-tmp /.stst-delta.*; do
+		[ -e "$f" ] && return 0
+	done
+	return 1
 }
 rootFold() {
 	local d m wasRw rc
