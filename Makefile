@@ -33,6 +33,9 @@ install:
 	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
 		openrc/stst-shutdown.initd >$(DESTDIR)$(INITDIR)/stst-shutdown
 	chmod 0755 $(DESTDIR)$(INITDIR)/stst-shutdown
+	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
+		openrc/stst-checkpoint.initd >$(DESTDIR)$(INITDIR)/stst-checkpoint
+	chmod 0755 $(DESTDIR)$(INITDIR)/stst-checkpoint
 
 test:
 	sh test/run.sh

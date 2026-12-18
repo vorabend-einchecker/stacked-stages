@@ -29,7 +29,7 @@ assertEq stst=off "$(rootInactive)" "stst=off"
 printf 'ro stst.root=store=plain overlay=disable\n' >"$STST_CMDLINE_FILE"
 assertEq overlay=disable "$(rootInactive)" "overlay=disable"
 printf 'ro stst.root=store=plain stst.mode=maint\n' >"$STST_CMDLINE_FILE"
-assertEq stst.mode=maint "$(rootInactive)" "maint"
+assertStatus 1 "maint is not inactive (it folds first)" rootInactive
 printf 'ro init=/sbin/stst-init\n' >"$STST_CMDLINE_FILE"
 assertEq 'no stst.root=' "$(rootInactive)" "no stst.root="
 
@@ -67,6 +67,8 @@ esac
 assertStatus 1 "export-as kernel-cmdline for another stack" \
 	rtStst export-as kernel-cmdline -o store=plain /x /y
 
+assertStatus 1 "delta.format other than squashfs" \
+	rtStst export-as kernel-cmdline -o store=plain,delta.format=dir / /
 assertStatus 1 "store=plain outside the root stack" \
 	rtStst export-as fstab -o store=plain /x /y
 
@@ -75,13 +77,31 @@ assertStatus 1 "store=plain outside the root stack" \
 testRequire unshare chroot timeout
 testRequireRoot
 
-# rtBoot <cmdline>: boot the test init, results in $rtRes.
+# rtFresh: a new, empty fake root in $rtFake, kept from boot to boot.
+rtFresh() {
+	rtFake=$(testTmpDir)
+	mount -t tmpfs -o mode=0755 fakeroot "$rtFake" || exit 1
+	mkdir -p "$rtFake/etc"
+	# For signal.owner=root.
+	echo 'root:x:0:0:root:/root:/bin/sh' >"$rtFake/etc/passwd"
+	echo 'root:x:0:' >"$rtFake/etc/group"
+}
+
+# rtBoot <cmdline> [crash]: boot the test init in $rtFake, results in
+# $rtRes. With "crash", the boot is expected to end before the init (a
+# fault injected into stst-init). $rtScript, if set, runs in the booted
+# system.
 rtBoot() {
 	rtRes=$(testTmpDir)
+	[ -n "${rtScript:-}" ] && printf '%s\n' "$rtScript" >"$rtRes/script"
 	# shellcheck disable=SC2086
 	timeout 60 unshare -m -p -f $STST_SHELL "$TEST_TOPDIR/test/root-boot.sh" \
-		"$rtRes" "$TEST_TOPDIR" "$STST_SHELL" "stst.init=/testinit $1" arg1 arg2 \
+		"$rtRes" "$rtFake" "$TEST_TOPDIR" "$STST_SHELL" "stst.init=/testinit $1" arg1 arg2 \
 		>"$rtRes/console" 2>&1
+	if [ "${2:-}" = crash ]; then
+		[ -e "$rtRes/done" ] && testFail "boot with '$1' did not crash"
+		return 0
+	fi
 	if [ ! -e "$rtRes/done" ]; then
 		testFail "boot with '$1' did not reach the init"
 		sed 's/^/    /' "$rtRes/console" >&2
@@ -94,6 +114,23 @@ rtRoot() {
 	awk '$5 == "/" { for (i = 7; $i != "-"; i++); split($6, o, ","); r = $(i + 1) " " $(i + 2) " " o[1] } END { print r }' "$rtRes/mountinfo"
 }
 
+# rtConsole <pattern> <what>: the console shows <pattern>.
+rtConsole() {
+	grep -q -- "$1" "$rtRes/console" || {
+		testFail "$2: console without '$1'"
+		sed 's/^/    /' "$rtRes/console" >&2
+	}
+}
+
+# rtDeltas: deltas in the fake root, by number.
+rtDeltas() {
+	(cd "$rtFake" && for f in .stst-delta.*; do
+		case $f in *.checksum) continue ;; esac
+		[ -e "$f" ] && printf '%s ' "${f#.stst-delta.}"
+	done)
+}
+
+rtFresh
 if rtBoot 'stst.root=store=plain'; then
 	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "active: root is the overlay"
 	assertEq 'arg1 arg2' "$(cat "$rtRes/args")" "active: init arguments"
@@ -107,16 +144,152 @@ if rtBoot 'stst.root=store=plain'; then
 	grep -q '^current' "$rtRes/info" && testFail "active: stst info / shows pointers"
 fi
 
+rtFresh
 if rtBoot 'stst.root=store=plain,upper.opts=nonsense'; then
 	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "failure: original root, rw again"
 	assertEq yes "$(cat "$rtRes/written" 2>/dev/null)" "failure: root writable"
-	grep -q 'booting the original root' "$rtRes/console" || testFail "failure: message"
+	rtConsole 'booting the original root' "failure"
 	grep -q '.stst-mnt' "$rtRes/mountinfo" && testFail "failure: leftovers below /.stst-mnt"
 fi
 
+rtFresh
 if rtBoot 'stst=off stst.root=store=plain'; then
 	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "inactive: original root"
-	grep -q 'inactive (stst=off)' "$rtRes/console" || testFail "inactive: message"
+	rtConsole 'inactive (stst=off)' "inactive"
+fi
+
+# --- Commit of the root stack: checkpoint at shutdown, fold at boot -----
+
+# The shutdown: what OpenRC does with the service stst-checkpoint.
+rtCheckpoint='RC_SVCNAME=stst-checkpoint RC_GOINGDOWN=YES sh -c ". /src/openrc/stst-checkpoint.initd; start"; echo "checkpoint=$?" >/results/checkpoint'
+
+rtFresh
+echo gone >"$rtFake/etc/gone"
+echo old >"$rtFake/etc/changed"
+# Changed later with the same size and time: only a fold with content
+# comparison (stst commit --force, fold.checksum) takes them over.
+echo 1111 >"$rtFake/etc/quiet"
+echo 1111 >"$rtFake/etc/loud"
+touch -d '2020-01-01 00:00:00' "$rtFake/etc/quiet" "$rtFake/etc/loud"
+rtSame='echo 2222 >/etc/FILE; touch -d "2020-01-01 00:00:00" /etc/FILE'
+
+rtScript="echo new >/etc/new; echo changed >/etc/changed; rm /etc/gone; mkdir -p /var/x; $(echo "$rtSame" | sed 's/FILE/quiet/g'); $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "checkpoint: service"
+	assertEq '00001 ' "$(rtDeltas)" "checkpoint: delta written"
+	[ -e "$rtFake/etc/new" ] && testFail "checkpoint: changed the root file system"
+	[ -e "$rtFake/etc/gone" ] || testFail "checkpoint: removed from the root file system"
+	unsquashfs -l "$rtFake/.stst-delta.00001" | grep -q 'stst-mnt' &&
+		testFail "checkpoint: /.stst-mnt in the delta"
+	[ -e "$rtFake/.stst-delta.00001.checksum" ] &&
+		testFail "checkpoint: content comparison marked without signal file"
+fi
+
+# Fold at the next boot, with the root mounted read-only by the kernel;
+# no checkpoint without commit=shutdown.
+rtScript="echo more >/etc/more; $rtCheckpoint"
+if rtBoot 'ro stst.root=store=plain'; then
+	rtConsole 'Folding .stst-delta.00001' "fold"
+	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "fold: then the stack"
+	assertEq new "$(cat "$rtFake/etc/new" 2>/dev/null)" "fold: new file"
+	assertEq changed "$(cat "$rtFake/etc/changed" 2>/dev/null)" "fold: changed file"
+	[ -e "$rtFake/etc/gone" ] && testFail "fold: whiteout"
+	[ -d "$rtFake/var/x" ] || testFail "fold: new directory"
+	assertEq '' "$(rtDeltas)" "fold: delta removed, no new checkpoint"
+	[ -e "$rtFake/.stst-tmp" ] && testFail "fold: /.stst-tmp left"
+	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "no checkpoint: service"
+	assertEq 1111 "$(cat "$rtFake/etc/quiet")" "fold: same size and time not taken over (quick check)"
+	grep -q 'Comparing file contents' "$rtRes/console" && testFail "fold: content comparison without --force"
+fi
+
+# Without no_umounts, localmount has unmounted the upper at shutdown: the
+# checkpoint reports it instead of writing an empty delta.
+rtScript="echo x >/etc/x; umount -l /.stst-mnt/rw; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+	assertEq 'checkpoint=1' "$(cat "$rtRes/checkpoint")" "unmounted upper: service fails"
+	grep -q 'no_umounts' "$rtRes/script.out" || testFail "unmounted upper: hint"
+	assertEq '' "$(rtDeltas)" "unmounted upper: no delta"
+fi
+
+# A commit signal instead of commit=shutdown; the -once file stays out.
+rtScript="echo signal >/etc/signal; touch /.stst-commit-once; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain'; then
+	assertEq '00001 ' "$(rtDeltas)" "signal: delta written"
+	unsquashfs -l "$rtFake/.stst-delta.00001" | grep -q 'commit-once' &&
+		testFail "signal: -once file in the delta"
+	[ -e "$rtFake/.stst-delta.00001.checksum" ] &&
+		testFail "signal: delta marked for content comparison"
+fi
+
+# Crash after rsync, before the delta is deleted: the delta stays, the
+# next boot folds it again.
+rtScript=
+mount -o remount,rw "$rtFake" && echo stale >"$rtFake/.stst-delta.00007.part"
+# Exported explicitly: busybox ash 1.31 does not pass assignments in
+# front of a function call on to child processes.
+export STST_FAULT=foldDone
+rtBoot 'stst.root=store=plain' crash
+unset STST_FAULT
+assertEq '00001 ' "$(rtDeltas)" "crash: delta kept"
+
+# Failing fold: the stack runs with the delta as layer above the root
+# file system.
+export STST_FAULT_FAIL=fold
+rtBoot 'stst.root=store=plain'
+rtOk=$?
+unset STST_FAULT_FAIL
+if [ $rtOk -eq 0 ]; then
+	rtConsole 'Pending deltas as lower layers' "failed fold"
+	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "failed fold: stack"
+	grep -q '/.stst-mnt/.stst-delta.00001 ' "$rtRes/mountinfo" || testFail "failed fold: delta layer"
+	grep -q '^deltas *00001' "$rtRes/info" || testFail "failed fold: stst info"
+	assertEq '00001 ' "$(rtDeltas)" "failed fold: delta kept"
+fi
+
+# stst=off keeps still, also with a pending delta.
+if rtBoot 'stst=off stst.root=store=plain'; then
+	assertEq '00001 ' "$(rtDeltas)" "off: delta untouched"
+fi
+
+# Maintenance folds first, then runs without the stack.
+if rtBoot 'stst.mode=maint stst.root=store=plain'; then
+	rtConsole 'Folding .stst-delta.00001' "maint: fold"
+	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "maint: original root"
+	assertEq signal "$(cat "$rtFake/etc/signal" 2>/dev/null)" "maint: folded"
+	assertEq '' "$(rtDeltas)" "maint: delta and .part removed"
+	[ -e "$rtFake/.stst-commit-once" ] && testFail "maint: -once file folded"
+fi
+
+# stst commit with commit=manual: a request for the next shutdown, carried
+# out only with changes.
+rtScript="/src/sbin/stst commit /; /src/sbin/stst info / >/results/info-req; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain'; then
+	grep -q '^requested *once$' "$rtRes/info-req" || testFail "request: stst info: $(cat "$rtRes/info-req")"
+	grep -q 'Checkpoint requested for the next shutdown (once)' "$rtRes/script.out" || testFail "request: message"
+	assertEq '' "$(rtDeltas)" "request without changes: no delta"
+fi
+
+# stst commit --force: delta with marker, the fold compares contents and
+# takes over a change with the same size and time.
+rtScript="$(echo "$rtSame" | sed 's/FILE/loud/g'); /src/sbin/stst commit / --force; /src/sbin/stst commit /; /src/sbin/stst info / >/results/info-req; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain'; then
+	grep -q '^requested *force$' "$rtRes/info-req" || testFail "force: not lowered to once"
+	assertEq '00001 ' "$(rtDeltas)" "force: delta written"
+	[ -e "$rtFake/.stst-delta.00001.checksum" ] || testFail "force: marker"
+fi
+rtScript="$rtCheckpoint"
+if rtBoot 'stst.root=store=plain'; then
+	rtConsole 'Comparing file contents (fold.checksum=auto)' "force: content comparison"
+	assertEq 2222 "$(cat "$rtFake/etc/loud")" "force: same size and time taken over"
+	[ -e "$rtFake/.stst-delta.00001.checksum" ] && testFail "force: marker left"
+	assertEq '' "$(rtDeltas)" "force: request gone after the checkpoint"
+fi
+
+# --force without changes: an empty delta, reported.
+rtScript="/src/sbin/stst commit / --force; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain'; then
+	grep -q 'the forced checkpoint is empty' "$rtRes/script.out" || testFail "empty force: message"
+	assertEq '00001 ' "$(rtDeltas)" "empty force: delta written"
 fi
 
 testDone

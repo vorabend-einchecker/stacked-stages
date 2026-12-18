@@ -61,7 +61,10 @@ Commands:
                        create the first generation from the existing tree;
                        --clear empties the tree afterwards
   commit <stack> [--force]
-                       commit while running, then mount again
+                       commit while running, then mount again; --force
+                       also without changes. The root stack is committed
+                       at the next shutdown and boot instead; --force
+                       then also makes the fold compare file contents
   discard <stack>      discard all changes (mount again without commit)
   validate <stack>     set valid to current, then gc according to gc=
   gc <stack>           remove old generations and leftovers
@@ -285,7 +288,16 @@ cliMain() {
 	case $cmd in
 	info) stackInfo ;;
 	init) stackInit ${flag:+"$flag"} ;;
-	commit) stackCommit ${flag:+"$flag"} ;;
+	commit)
+		if [ "$STST_MANAGED_BY" = stst-init ]; then
+			# The root stack is committed by checkpoint and fold.
+			# shellcheck source=../lib/stst/root.sh
+			. "$STST_LIBDIR/root.sh"
+			rootRequest "${flag:-once}"
+		else
+			stackCommit ${flag:+"$flag"}
+		fi
+		;;
 	discard) stackUmount nocommit && stackMount ;;
 	validate) coreValidate ;;
 	gc) coreGc ;;

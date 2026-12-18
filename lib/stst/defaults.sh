@@ -46,6 +46,8 @@ hookdir        /etc/stst/hooks                       always
 ptr            symlink                               always
 squashfs.comp  xz                                    always
 squashfs.opts  -                                     always
+delta.format   squashfs                              always
+fold.checksum  auto                                  always
 ovl.opts       redirect_dir=off|metacopy=off|index=off  always
 signal.owner   root                                  always
 progress       auto                                  ifset

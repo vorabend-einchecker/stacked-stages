@@ -6,10 +6,15 @@
 # stst - root stack (stst-init)
 #
 # stst-init runs as PID 1 after the root file system is mounted, with or
-# without an initramfs (init=/sbin/stst-init). It assembles the root
-# stack, takes the existing mounts into it, switches to it with
-# pivot_root and starts the original init (doc/design.rst, "Root-Stapel
-# und Bootkette"). This stage supports store=plain with upper=tmpfs.
+# without an initramfs (init=/sbin/stst-init). It folds pending deltas
+# into the root file system, assembles the root stack, takes the existing
+# mounts into it, switches to it with pivot_root and starts the original
+# init (doc/design.rst, "Root-Stapel und Bootkette", "Commit des
+# Root-Stapels"). This stage supports store=plain with upper=tmpfs.
+#
+# The commit of the root stack is split: the service stst-checkpoint
+# saves the upper as delta /.stst-delta.<seq> at shutdown (rootCheckpoint),
+# the next boot folds it in place (rootFold).
 #
 # Every step is reported on the console and in /dev/kmsg. If a step fails
 # before the switch, everything is rolled back, the root file system gets
@@ -21,6 +26,9 @@
 #   STST_INIT_NOT_PID1   1: do not insist on running as PID 1
 #
 # SPDX-License-Identifier: GPL-2.0-only
+
+# shellcheck source=delta.sh
+. "$STST_LIBDIR/delta.sh"
 
 # Assembly area on the root file system; must exist as an empty directory.
 rootMnt=/.stst-mnt
@@ -102,20 +110,286 @@ rootMountsToTake() {
 	done | uniq
 }
 
-# rootInactive: print why stst stays inactive; exit code 1 if it is active.
+# rootInactive: print why stst stays inactive (keeps still, touches
+# nothing); exit code 1 if it is active. stst.mode=maint is not inactive:
+# it folds what is pending first.
 rootInactive() {
 	if [ "$(rootParam stst)" = off ]; then
 		echo stst=off
 	elif [ "$(rootParam overlay)" = disable ]; then
 		echo overlay=disable
-	elif [ "$(rootParam stst.mode)" = maint ]; then
-		echo stst.mode=maint
 	elif [ -z "$(rootParam stst.root)" ]; then
 		echo 'no stst.root='
 	else
 		return 1
 	fi
 	return 0
+}
+
+# --- Deltas: fold at boot, checkpoint at shutdown -----------------------
+
+# Signal files are user data of the stack root; all other names /.stst-*
+# belong to stst and never go into a delta.
+rootSignalNames='.stst-commit-once .stst-commit-always .stst-nocommit-once .stst-nocommit-always'
+
+# rootDeltas <dir>: complete deltas in <dir>, oldest first.
+rootDeltas() {
+	local f
+	for f in "$1"/.stst-delta.[0-9][0-9][0-9][0-9][0-9]; do
+		[ -f "$f" ] && printf '%s\n' "$f"
+	done
+	return 0
+}
+
+# rootDeltaNext <dir>: sequence number of the next delta in <dir>.
+rootDeltaNext() {
+	local f n max
+	max=0
+	for f in $(rootDeltas "$1"); do
+		n=${f##*.}
+		n=$(coreGenNum "$n")
+		[ "$n" -gt "$max" ] && max=$n
+	done
+	coreGenId $((max + 1))
+}
+
+# rootExcluded <upperdir>: top-level names of <upperdir> that stay out of
+# a delta.
+rootExcluded() {
+	local f n
+	for f in "$1"/.stst-*; do
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		n=${f##*/}
+		case " $rootSignalNames " in
+		*" $n "*) continue ;;
+		esac
+		printf '%s\n' "$n"
+	done
+}
+
+# rootUpperChanged <upperdir>: anything for a delta?
+rootUpperChanged() {
+	local f n
+	for f in "$1"/* "$1"/.*; do
+		n=${f##*/}
+		case $n in
+		'.' | '..') continue ;;
+		esac
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		case $n in
+		.stst-*)
+			case " $rootSignalNames " in
+			*" $n "*) ;;
+			*) continue ;;
+			esac
+			;;
+		esac
+		return 0
+	done
+	return 1
+}
+
+# rootFoldView: mount everything for the fold below the assembly area:
+# w (the root file system without submounts, writable), the deltas, and
+# view (OverlayFS, read-only: deltas over w).
+rootFoldView() {
+	local d mp lowers
+	mount -n -t tmpfs -o mode=0700,size=1m stst-fold "$rootMnt" &&
+		mkdir "$rootMnt/w" "$rootMnt/view" &&
+		mount -n --bind / "$rootMnt/w" || return 1
+	lowers=
+	for d in $(rootDeltas /); do
+		mp=$rootMnt/${d##*/}
+		if ! mkdir "$mp" || ! mount -n -t squashfs -o loop,ro "$d" "$mp"; then
+			eerror "Cannot mount ${d##*/}"
+			return 1
+		fi
+		lowers=$mp:$lowers
+	done
+	mount -n -t overlay -o "ro,lowerdir=$lowers$rootMnt/w" stst-fold "$rootMnt/view"
+}
+
+# rootFoldUmount: unmount what rootFoldView mounted.
+rootFoldUmount() {
+	local d
+	umount "$rootMnt/view" 2>/dev/null
+	for d in $(rootDeltas /); do
+		umount "$rootMnt/${d##*/}" 2>/dev/null
+	done
+	umount "$rootMnt/w" 2>/dev/null
+	umount "$rootMnt" 2>/dev/null
+}
+
+# rootFoldChecksum <fold.checksum>: compare file contents in this fold?
+# auto: if a pending delta comes from stst commit --force (marker
+# /.stst-delta.<seq>.checksum, written by the checkpoint).
+rootFoldChecksum() {
+	local d
+	case $1 in
+	on) return 0 ;;
+	off) return 1 ;;
+	esac
+	for d in $(rootDeltas /); do
+		[ -e "$d.checksum" ] && return 0
+	done
+	return 1
+}
+
+rootFoldRun() {
+	if [ -n "$rootFoldSum" ]; then
+		deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp" --checksum
+	else
+		deltaFold "$rootMnt/view" "$rootMnt/w" "$rootMnt/w/.stst-tmp"
+	fi || return 1
+	faultPoint foldDone
+	if [ "${STST_FAULT_FAIL:-}" = fold ]; then
+		eerror "Fault injected: fold fails"
+		return 1
+	fi
+	sync
+}
+
+# rootFold <fold.checksum>: fold all pending deltas into the root file
+# system in one pass, before the stack is assembled. Leaves / in its
+# original ro/rw state. Exit code 1 if the fold failed; the deltas stay.
+rootFold() {
+	local d m wasRw rc
+	if [ -z "$(rootDeltas /)" ] && [ ! -d /.stst-tmp ] &&
+		! ls /.stst-delta.*.part >/dev/null 2>&1; then
+		return 0
+	fi
+	wasRw=
+	rootIsRw / && wasRw=1
+	if [ -z "$wasRw" ]; then
+		rootStep "Remounting the root file system read-write for the fold" \
+			mount -n -o remount,rw / || return 1
+	fi
+	rm -f /.stst-delta.*.part
+	rm -rf /.stst-tmp
+	for m in /.stst-delta.*.checksum; do
+		[ -e "$m" ] && [ ! -e "${m%.checksum}" ] && rm -f "$m"
+	done
+	rootFoldSum=
+	if rootFoldChecksum "$1"; then
+		rootFoldSum=1
+		einfo "Comparing file contents (fold.checksum=$1), reading the whole root file system"
+	fi
+	rc=0
+	if [ -n "$(rootDeltas /)" ]; then
+		if mkdir /.stst-tmp && rootMkMnt &&
+			rootStep "Mounting the deltas over the root file system" rootFoldView &&
+			rootStep "Folding $(rootDeltas / | sed 's|.*/||' | tr '\n' ' ' | sed 's/ $//') into the root file system" \
+				rootFoldRun; then
+			rootFoldUmount
+			for d in $(rootDeltas /); do
+				rm -f "$d" "$d.checksum"
+			done
+			rm -rf /.stst-tmp
+		else
+			rootFoldUmount
+			rc=1
+		fi
+	fi
+	sync
+	if [ -z "$wasRw" ]; then
+		mount -n -o remount,ro / || ewarn "Cannot remount the root file system read-only"
+	fi
+	if [ $rc -ne 0 ]; then
+		rootLog "fold failed, pending: $(rootDeltas / | tr '\n' ' ')"
+		ewarn "Fold failed; the root file system is partly folded, the deltas stay"
+	fi
+	return $rc
+}
+
+# rootRequest <once|force>: stst commit on the root stack. The commit
+# cannot run while the system runs; it is requested for the next shutdown
+# in the runtime area (gone with a power loss, like the changes). force
+# also commits without changes and makes the fold compare contents; a
+# request is never lowered from force to once.
+rootRequest() {
+	local f v
+	f=$stackRun/commit
+	v=$1
+	[ "$(cat "$f" 2>/dev/null)" = force ] && v=force
+	printf '%s\n' "$v" >"$f.new" && mv -f "$f.new" "$f" || return 1
+	einfo "Checkpoint requested for the next shutdown ($v)"
+	if [ ! -e /etc/runlevels/shutdown/stst-checkpoint ]; then
+		ewarn "stst-checkpoint is not in the shutdown runlevel; nobody will carry out the request"
+	fi
+}
+
+# rootCheckpoint: save the upper of the mounted root stack as next delta
+# on the root file system (service stst-checkpoint, after killprocs).
+rootCheckpoint() {
+	local name rc
+	if ! name=$(stackRecordFindTarget /) || [ -z "$name" ]; then
+		einfo "No root stack, no checkpoint"
+		return 0
+	fi
+	stackRecordRead "$(stackRecordFile "$name")" && stackSetup || return 1
+	einfo "Checkpoint of the root stack"
+	eindent
+	rootCheckpointSteps
+	rc=$?
+	eoutdent
+	return $rc
+}
+
+rootCheckpointSteps() {
+	local upper seq part rc force
+	upper=$stackUpperPath/upper
+	if ! coreIsMountType "$stackUpperPath" tmpfs || [ ! -d "$upper" ] ||
+		[ -z "$(coreMountsAt "$stackLower")" ]; then
+		eerror "$stackUpperPath or $stackLower is not mounted any more"
+		eerror "Exclude them from unmounting: no_umounts=\"/.stst-mnt|/.stst-mnt/.*\" in /etc/conf.d/localmount"
+		return 1
+	fi
+	# A request with stst commit wins over everything, like a commit
+	# signal file over a nocommit one.
+	force=
+	case $(cat "$stackRun/commit" 2>/dev/null) in
+	force)
+		einfo "Checkpoint forced by stst commit --force"
+		force=1
+		;;
+	once) einfo "Checkpoint requested by stst commit" ;;
+	*)
+		if ! stackWantsCommit; then
+			einfo "No checkpoint (commit=${STST_COMMIT:-$ststDef_commit})"
+			stackSignalsRemoveOnce
+			return 0
+		fi
+		;;
+	esac
+	stackSignalsRemoveOnce
+	if ! rootUpperChanged "$upper"; then
+		if [ -z "$force" ]; then
+			einfo "No changes in the upper stage, no checkpoint"
+			return 0
+		fi
+		einfo "No changes: the forced checkpoint is empty, the fold will only compare"
+	fi
+	seq=$(rootDeltaNext "$stackLower")
+	part=$stackLower/.stst-delta.$seq.part
+	rootStep "Remounting $stackLower read-write" mount -n -o remount,rw "$stackLower" ||
+		return 1
+	# A forced commit gets a fold with content comparison
+	# (fold.checksum=auto); the marker comes before the delta.
+	# shellcheck disable=SC2046
+	rootStep "Writing delta $seq" deltaBuild "$upper" "$part" $(rootExcluded "$upper") &&
+		{ [ -z "$force" ] || : >"$stackLower/.stst-delta.$seq.checksum"; } &&
+		sync && faultPoint checkpointRename &&
+		rootStep "Sealing delta $seq" mv -f "$part" "$stackLower/.stst-delta.$seq" &&
+		sync
+	rc=$?
+	if [ $rc -eq 0 ]; then
+		rm -f "$stackRun/commit"
+	else
+		rm -f "$part" "$stackLower/.stst-delta.$seq.checksum"
+	fi
+	rootStep "Remounting $stackLower read-only" mount -n -o remount,ro "$stackLower" ||
+		rc=1
+	return $rc
 }
 
 # --- Assembly and rollback ------------------------------------------------
@@ -126,6 +400,11 @@ rootDidRo=
 rootBound=
 rootMovedParts=
 rootRunMounted=
+# Fold with content comparison (rsync --checksum).
+rootFoldSum=
+# Deltas stacked as lower layers after a failed fold: mount points below
+# the assembly area, newest first.
+rootDeltaLayers=
 
 # rootRollback: undo what rootAssemble has done so far.
 rootRollback() {
@@ -134,6 +413,9 @@ rootRollback() {
 	if [ -n "$rootMovedParts" ]; then
 		mount -n --move "$rootMnt/merged$rootMnt/rw" "$rootMnt/rw" 2>/dev/null
 		mount -n --move "$rootMnt/merged$rootMnt/lower" "$rootMnt/lower" 2>/dev/null
+		for mp in $rootDeltaLayers; do
+			mount -n --move "$rootMnt/merged$rootMnt/$mp" "$rootMnt/$mp" 2>/dev/null
+		done
 	fi
 	[ -n "$rootRunMounted" ] && umount "$rootMnt/merged/run" 2>/dev/null
 	for mp in $rootBound; do
@@ -141,6 +423,9 @@ rootRollback() {
 			ewarn "Cannot unmount the copy of $mp"
 	done
 	umount "$rootMnt/merged" 2>/dev/null
+	for mp in $rootDeltaLayers; do
+		umount "$rootMnt/$mp" 2>/dev/null
+	done
 	umount "$rootMnt/rw" 2>/dev/null
 	umount "$rootMnt/lower" 2>/dev/null
 	umount "$rootMnt" 2>/dev/null
@@ -150,6 +435,7 @@ rootRollback() {
 	rootBound=
 	rootMovedParts=
 	rootRunMounted=
+	rootDeltaLayers=
 	return 0
 }
 
@@ -188,8 +474,31 @@ rootUpper() {
 		printf 'plain\n' >"$rootMnt/rw/base"
 }
 
+# rootDeltaLayersMount: after a failed fold, the pending deltas become
+# lower layers above the partly folded root file system; they hide what
+# the fold did halfway.
+rootDeltaLayersMount() {
+	local d mp
+	for d in $(rootDeltas "$rootMnt/lower"); do
+		mp=${d##*/}
+		mkdir "$rootMnt/$mp" &&
+			mount -n -t squashfs -o loop,ro "$d" "$rootMnt/$mp" || return 1
+		rootDeltaLayers="$mp $rootDeltaLayers"
+	done
+	return 0
+}
+
+rootLowerdirs() {
+	local mp l
+	l=
+	for mp in $rootDeltaLayers; do
+		l="$l$rootMnt/$mp:"
+	done
+	printf '%s%s\n' "$l" "$rootMnt/lower"
+}
+
 rootOverlay() {
-	mount -n -t overlay -o "lowerdir=$rootMnt/lower,upperdir=$rootMnt/rw/upper,workdir=$rootMnt/rw/work,$(coreListCommas "$(coreOptValue ovl.opts)")" \
+	mount -n -t overlay -o "lowerdir=$(rootLowerdirs),upperdir=$rootMnt/rw/upper,workdir=$rootMnt/rw/work,$(coreListCommas "$(coreOptValue ovl.opts)")" \
 		stst:root@plain "$rootMnt/merged"
 }
 
@@ -230,17 +539,32 @@ rootMoveParts() {
 	mount -n --move "$rootMnt/lower" "$rootMnt/merged$rootMnt/lower" || return 1
 	rootMovedParts=1
 	mount -n --move "$rootMnt/rw" "$rootMnt/merged$rootMnt/rw" || return 1
+	local mp
+	for mp in $rootDeltaLayers; do
+		mkdir -p "$rootMnt/merged$rootMnt/$mp" &&
+			mount -n --move "$rootMnt/$mp" "$rootMnt/merged$rootMnt/$mp" || return 1
+	done
 }
 
 # rootAssemble <options>: build the root stack up to (excluding) the
 # switch. Exit code 1 after a rollback.
-rootAssemble() {
+rootDeltaLayersStep() {
+	[ -z "$(rootDeltas "$rootMnt/lower")" ] && return 0
+	rootStep "Pending deltas as lower layers: $(rootDeltas "$rootMnt/lower" | sed 's|.*/||' | tr '\n' ' ' | sed 's/ $//')" \
+		rootDeltaLayersMount
+}
+
+# rootConfig <options>: configuration of the root stack.
+rootConfig() {
 	case ,$1, in
 	*,name=*) ;;
 	*) set -- "name=root,$1" ;;
 	esac
-	configParse / / "$1,lower=$rootMnt/lower,upper.path=$rootMnt/rw" &&
-		stackSetup || return 1
+	configParse / / "$1,lower=$rootMnt/lower,upper.path=$rootMnt/rw"
+}
+
+rootAssemble() {
+	rootConfig "$1" && stackSetup || return 1
 	STST_MANAGED_BY=stst-init
 	STST_DEFINED_BY='kernel cmdline'
 	if [ "$storePlugin" != plain ] || [ "$upperPlugin" != tmpfs ]; then
@@ -264,6 +588,7 @@ rootAssemble() {
 	if rootStep "Generation: root file system read-only at $rootMnt/lower" \
 		storeCall genMount plain "$rootMnt/lower" &&
 		rootStep "Upper tmpfs ($(coreListCommas "$(coreOptValue upper.opts)"))" rootUpper &&
+		rootDeltaLayersStep &&
 		rootStep "Overlay stst:root@plain" rootOverlay &&
 		rootStep "Taking the mounts into the new root" rootBindMounts &&
 		rootStep "Mounting tmpfs at /run" rootRun &&
@@ -300,7 +625,7 @@ rootFail() {
 
 # rootMain [<arguments of init>...]
 rootMain() {
-	local procOwn init onerror opts why
+	local procOwn init onerror opts why sum
 	: "${PATH:=/sbin:/bin:/usr/sbin:/usr/bin}"
 	procOwn=
 	if [ ! -r /proc/self/mountinfo ]; then
@@ -322,6 +647,26 @@ rootMain() {
 	fi
 
 	opts=$(rootParam stst.root)
+	if [ -n "$(rootDeltas /)" ] || [ -d /.stst-tmp ]; then
+		# Invalid options are reported by the assembly; the fold then
+		# takes the default.
+		sum=auto
+		if rootConfig "$opts" >/dev/null 2>&1; then
+			sum=$(coreOptValue fold.checksum)
+		fi
+		einfo "Folding pending deltas into the root file system"
+		eindent
+		rootFold "$sum"
+		eoutdent
+	fi
+
+	if [ "$(rootParam stst.mode)" = maint ]; then
+		einfo "Maintenance (stst.mode=maint), starting $init on the root file system as mounted"
+		rootLog "maintenance, starting $init"
+		[ -n "$procOwn" ] && umount /proc
+		exec "$init" "$@"
+	fi
+
 	onerror=$(rootParam stst.onerror) || onerror=init
 	einfo "Assembling root stack ($opts)"
 	eindent

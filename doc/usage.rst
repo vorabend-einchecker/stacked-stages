@@ -49,10 +49,12 @@ Installation
 
 This installs ``/sbin/stst`` with the helpers ``mount.stst``,
 ``umount.stst`` and ``stst-init``, the library in ``/usr/lib/stst``, the
-init scripts ``/etc/init.d/stst`` and ``/etc/init.d/stst-shutdown``, and
-the empty directory ``/.stst-mnt`` for the root stack. stst needs the kernel modules ``loop``,
-``squashfs`` and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
-(package ``squashfs-tools``) and ``fuser``.
+init scripts ``/etc/init.d/stst``, ``/etc/init.d/stst-shutdown`` and
+``/etc/init.d/stst-checkpoint``, and the empty directory ``/.stst-mnt``
+for the root stack. stst needs the kernel modules ``loop``, ``squashfs``
+and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
+(package ``squashfs-tools``) and ``fuser``; committing the root stack also
+needs ``rsync``.
 
 
 Sources and the store location
@@ -211,6 +213,7 @@ mounted with.
    stst list                    # known and mounted stacks
    stst info kernel-src         # manager, definition, state, generations
    stst commit kernel-src       # commit now, then mount again
+                                # (root stack: at the next shutdown)
    stst commit kernel-src --force   # also without changes
    stst discard kernel-src      # drop all changes, mount again
    stst validate kernel-src     # set valid to current
@@ -257,7 +260,7 @@ by hand that works, as configuration. It only prints; redirect the
 output where it belongs::
 
    # stst export-as fstab kernel-src
-   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
+   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
 
    # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
    # cat /etc/conf.d/stst.kernel-src
@@ -367,6 +370,13 @@ Options
 +--------------------+------------------------------------------------------+
 | ``squashfs.opts``  | list of further mksquashfs arguments; a value that   |
 |                    | is set, also an empty one, replaces the default      |
++--------------------+------------------------------------------------------+
+| ``delta.format``   | format of the checkpoints of the root stack; only    |
+|                    | ``squashfs`` (default) so far                        |
++--------------------+------------------------------------------------------+
+| ``fold.checksum``  | fold of the root stack compares file contents:       |
+|                    | ``auto`` (default, after ``stst commit / --force``), |
+|                    | ``on``, ``off``                                      |
 +--------------------+------------------------------------------------------+
 | ``ovl.opts``       | list of OverlayFS options; merged with the default   |
 |                    | ``redirect_dir=off``, ``metacopy=off``,              |

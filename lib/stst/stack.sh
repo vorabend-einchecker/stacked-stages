@@ -67,6 +67,22 @@ stackSetup() {
 			esac
 		done
 	fi
+	# Format of the deltas of the root stack (checkpoint); squashfs only so
+	# far, a directory format may follow.
+	case ${STST_FOLD_CHECKSUM:-$ststDef_fold_checksum} in
+	auto | on | off) ;;
+	*)
+		eerror "Invalid fold.checksum value: '$STST_FOLD_CHECKSUM' (auto, on, off)"
+		return 1
+		;;
+	esac
+	case ${STST_DELTA_FORMAT:-$ststDef_delta_format} in
+	squashfs) ;;
+	*)
+		eerror "Invalid delta.format value: '$STST_DELTA_FORMAT' (only squashfs)"
+		return 1
+		;;
+	esac
 	case ${STST_ONERROR:-$ststDef_onerror} in
 	ro | fail) ;;
 	*)
@@ -396,21 +412,21 @@ stackSignalValid() {
 # stackSignalsRemoveOnce: remove the -once signal files, so that they are
 # neither committed nor reused.
 stackSignalsRemoveOnce() {
-	rm -f "$stackTarget/.stst-commit-once" "$stackTarget/.stst-nocommit-once"
+	rm -f "${stackTarget%/}/.stst-commit-once" "${stackTarget%/}/.stst-nocommit-once"
 }
 
 # stackWantsCommit: commit when unmounting?
 stackWantsCommit() {
 	local f
 	for f in .stst-commit-once .stst-commit-always; do
-		if stackSignalValid "$stackTarget/$f"; then
-			einfo "Commit requested by $stackTarget/$f"
+		if stackSignalValid "${stackTarget%/}/$f"; then
+			einfo "Commit requested by ${stackTarget%/}/$f"
 			return 0
 		fi
 	done
 	for f in .stst-nocommit-once .stst-nocommit-always; do
-		if stackSignalValid "$stackTarget/$f"; then
-			einfo "Commit suppressed by $stackTarget/$f"
+		if stackSignalValid "${stackTarget%/}/$f"; then
+			einfo "Commit suppressed by ${stackTarget%/}/$f"
 			return 1
 		fi
 	done
@@ -632,6 +648,12 @@ stackInfo() {
 	# generation files: the tree is changed in place.
 	if [ "$(storeCall caps)" = inplace ]; then
 		stackPrint generation "plain (in place)"
+		# Checkpoint requested with stst commit (once or force).
+		[ -r "$stackRun/commit" ] && stackPrint requested "$(cat "$stackRun/commit")"
+		# Deltas of the root stack waiting for the fold at the next boot.
+		stackPrint deltas "$(for g in "$stackLower"/.stst-delta.[0-9]*; do
+			[ -f "$g" ] && printf '%s ' "${g##*.}"
+		done)"
 		return 0
 	fi
 	for p in current valid previous; do

@@ -58,7 +58,8 @@ upper_tmpfs_isEmpty() {
 	local f
 	for f in "$stackUpperPath"/upper/* "$stackUpperPath"/upper/.*; do
 		case ${f##*/} in
-		'.' | '..') continue ;;
+		# .stst-mnt: mount points that stst-init creates in the root stack.
+		'.' | '..' | .stst-mnt) continue ;;
 		esac
 		[ -e "$f" ] || [ -L "$f" ] || continue
 		return 1
