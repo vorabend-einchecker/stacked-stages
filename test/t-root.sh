@@ -468,8 +468,7 @@ rtShutdown commit=shutdown 'echo 4 >/etc/stamp' '' "nocommit-always"
 rtShutdown commit=shutdown 'echo 4 >/etc/stamp' '' "nocommit-always, second shutdown"
 
 # Hooks. A full upper truncates the dependency cache of OpenRC; the hook
-# removes it, also from the root file system (with the fold). The example
-# hook refuses the checkpoint, unless it was requested.
+# removes it, also from the root file system (with the fold).
 rtHooks=/etc/stst/hooks/preCheckpoint
 rtFull='mkdir -p /run/openrc; seq 20000 >/run/openrc/deptree; echo x >/run/openrc/depconfig
 dd if=/dev/zero of=/fill bs=64k 2>/dev/null
@@ -501,7 +500,8 @@ fi
 # The hooks also run without changes, but not without a checkpoint.
 rtFresh
 mkdir -p "$rtFake$rtHooks"
-printf '#!/bin/sh\necho hook >/etc/hooked\n' >"$rtFake$rtHooks/10-create"
+# A failing hook is only a warning.
+printf '#!/bin/sh\necho "$STST_ACTION" >/etc/hooked\nexit 3\n' >"$rtFake$rtHooks/10-create"
 chmod 0755 "$rtFake$rtHooks/10-create"
 rtScript="$rtCheckpoint"
 if rtBoot 'stst.root=store=plain,commit=manual'; then
@@ -512,25 +512,7 @@ if rtBoot 'stst.root=store=plain'; then
 fi
 rtScript=
 if rtBoot 'stst.root=store=plain,commit=manual'; then
-	assertEq hook "$(cat "$rtFake/etc/hooked" 2>/dev/null)" "hook: created file folded"
-fi
-
-rtFresh
-mkdir -p "$rtFake$rtHooks"
-cp "$TEST_TOPDIR/examples/hooks/preCheckpoint/90-refuse-full-upper" "$rtFake$rtHooks/"
-rtFill='dd if=/dev/zero of=/fill bs=64k 2>/dev/null'
-rtScript="$rtFill; $rtCheckpoint"
-if rtBoot 'stst.root=store=plain,upper.opts=size=4m'; then
-	assertEq 'checkpoint=1' "$(cat "$rtRes/checkpoint")" "full upper: service fails"
-	assertEq '' "$(rtDeltas)" "full upper: no delta"
-fi
-rtScript="echo new >/etc/new; $rtCheckpoint"
-if rtBoot 'stst.root=store=plain,upper.opts=size=4m'; then
-	assertEq '00001 ' "$(rtDeltas)" "upper with space: delta written"
-fi
-rtScript="$rtFill; /src/sbin/stst commit /; $rtCheckpoint"
-if rtBoot 'stst.root=store=plain,upper.opts=size=4m'; then
-	assertEq '00001 ' "$(rtDeltas)" "full upper, requested: delta written"
+	assertEq checkpoint "$(cat "$rtFake/etc/hooked" 2>/dev/null)" "hook: created file folded"
 fi
 
 # rsync only in the new state: the fold runs the one of the view with its

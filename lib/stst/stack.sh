@@ -83,6 +83,13 @@ stackSetup() {
 		return 1
 		;;
 	esac
+	case ${STST_COMMIT_FS:-$ststDef_commit_fs} in
+	one | cross) ;;
+	*)
+		eerror "Invalid commit.fs value: '$STST_COMMIT_FS' (one, cross)"
+		return 1
+		;;
+	esac
 	case ${STST_DELTA_FORMAT:-$ststDef_delta_format} in
 	squashfs) ;;
 	*)
@@ -290,24 +297,51 @@ stackDegraded() {
 	[ "${STST_ONERROR:-$ststDef_onerror}" = ro ]
 }
 
-# stackMount
+# stackComplete: is the stack mounted as configured (not degraded)?
+stackComplete() {
+	if [ "$upperPlugin" = none ]; then
+		stackLowerGen >/dev/null
+	else
+		stackOverlayGen >/dev/null
+	fi
+}
+
+# stackMount [commit|discard]: mount all stages, also as the second half of
+# commit and discard; the hooks see that in STST_ACTION. A complete stack is only checked,
+# without hooks.
 stackMount() {
-	local rc
+	local rc repeated result
+	stackAction=${1:-mount}
+	if [ "$stackAction" = mount ]; then
+		stackGenOld=
+		stackResult=
+		stackDiscarded=
+	fi
 	einfo "Mounting $stackName staged stack at $stackTarget"
 	eindent
-	stackEnsureRun || {
-		eoutdent
-		return 1
-	}
-	stackMountSteps
-	rc=$?
-	# The record is written whenever the generation is mounted, also in
-	# degraded mode, so that later operations find the definition.
-	if stackGenMounted "$(corePtrGet current 2>/dev/null)" 2>/dev/null; then
-		ebegin "Runtime record $stackRun/stack"
-		stackRecordWrite
-		eend $? || rc=1
+	repeated=
+	if stackComplete; then
+		repeated=1
+	else
+		stackHooks preMount
 	fi
+	result=onMountFail
+	if stackEnsureRun; then
+		stackMountSteps
+		rc=$?
+		# The record is written whenever the generation is mounted, also
+		# in degraded mode, so that later operations find the definition.
+		if stackGenMounted "$(corePtrGet current 2>/dev/null)" 2>/dev/null; then
+			result=onDegraded
+			ebegin "Runtime record $stackRun/stack"
+			stackRecordWrite
+			eend $? || rc=1
+		fi
+		! stackComplete || result=postMount
+	else
+		rc=1
+	fi
+	[ -n "$repeated" ] || stackHooks "$result"
 	eoutdent
 	return $rc
 }
@@ -440,13 +474,25 @@ stackWantsCommit() {
 	[ "${STST_COMMIT:-$ststDef_commit}" = shutdown ]
 }
 
+# --- Hooks ----------------------------------------------------------------
+
+# What the hooks learn about the running operation: STST_ACTION (mount,
+# umount, commit, discard, checkpoint), STST_GEN_OLD, STST_RESULT (new,
+# unchanged, failed; none: no commit requested) and STST_DISCARDED.
+stackAction=
+stackGenOld=
+stackResult=
+stackDiscarded=
+
 # stackHooks <hook>: run the executable files in <hookdir>/<hook>/, sorted
 # by name. Names with other characters than letters, digits, "-" and "_" are
 # skipped, like run-parts does (backups, files of package managers). A hook
-# that fails ends the series with exit code 1.
+# cannot stop anything: if it fails, there is a warning.
 stackHooks() {
-	local dir file
+	local dir file gen genFile
 	dir=${STST_HOOKDIR:-$ststDef_hookdir}/$1
+	gen=
+	genFile=
 	for file in "$dir"/*; do
 		case ${file##*/} in
 		*[!A-Za-z0-9_-]*) continue ;;
@@ -454,82 +500,177 @@ stackHooks() {
 		if [ ! -f "$file" ] || [ ! -x "$file" ]; then
 			continue
 		fi
+		# The store may appear only in a hook (preMount). A store in
+		# place (root stack) has no generations.
+		if [ "$storePlugin" != plain ] && gen=$(corePtrGet current 2>/dev/null); then
+			genFile=$(storeCall genFile "$gen")
+		fi
 		einfo "Hook $1/${file##*/}"
 		(
 			STST_HOOK=$1
-			export STST_HOOK STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS
+			STST_ACTION=$stackAction
+			STST_GEN=$gen
+			STST_GEN_FILE=$genFile
+			STST_GEN_OLD=$stackGenOld
+			STST_RESULT=$stackResult
+			STST_DISCARDED=$stackDiscarded
+			export STST_HOOK STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS \
+				STST_ACTION STST_GEN STST_GEN_FILE STST_GEN_OLD \
+				STST_RESULT STST_DISCARDED
 			exec "$file"
-		) </dev/null || {
-			eerror "Hook $1/${file##*/} failed"
-			return 1
-		}
+		) </dev/null || ewarn "Hook $1/${file##*/} failed (exit code $?)"
 	done
 	return 0
 }
 
-# stackCommitView [force]
-#
-# Commits the merged view of the mounted stack. Refuses if the stack is in
-# use, if no overlay is mounted, and if the mounted generation is not
-# current (e.g. after a pointer was changed by hand). The -once signal
-# files are removed first; without other changes there is nothing to
-# commit, also not for a commit signal.
-stackCommitView() {
-	local gen cur
-	if ! gen=$(stackOverlayGen); then
+# --- Unmount, commit, discard ---------------------------------------------
+
+# stackChanged: does the upper stage hold changes?
+stackChanged() {
+	[ "$upperPlugin" != none ] && ! upperCall isEmpty
+}
+
+# stackBelow: mount points below the target, innermost first, escaped as in
+# mountinfo (\040 for a space).
+stackBelow() {
+	local id parent dev root mp rest all
+	all=
+	while read -r id parent dev root mp rest; do
+		case $mp in
+		"$stackTarget"/*) all="$mp $all" ;;
+		esac
+	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
+	for mp in $all; do
+		printf '%s\n' "$mp"
+	done
+}
+
+# stackBelowStacks: refuse if another stack is still mounted below the
+# target. Unmounting it could commit or discard its changes; that is up to
+# the admin (or a hook).
+stackBelowStacks() {
+	local mp name rc
+	rc=0
+	for mp in $(stackBelow); do
+		if name=$(stackRecordFindTarget "$mp"); then
+			eerror "The stack $name is still mounted at $mp, unmount it first: umount.stst $mp"
+			rc=1
+		fi
+	done
+	return $rc
+}
+
+# stackBelowUmount: unmount everything below the target.
+stackBelowUmount() {
+	local mp
+	for mp in $(stackBelow); do
+		mp=$(printf '%b' "$(printf '%s' "$mp" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+		ebegin "Unmounting $mp"
+		umount "$mp"
+		eend $? "$mp is in use" || return 1
+	done
+}
+
+# stackUmount: commit according to commit= and the signal files, unmount.
+stackUmount() {
+	einfo "Unmounting $stackName staged stack at $stackTarget"
+	stackDown umount
+}
+
+# stackCommit [force]: new generation from the merged view, then the stack
+# is mounted again.
+stackCommit() {
+	local gen
+	if ! stackOverlayGen >/dev/null; then
 		eerror "$stackName is not mounted with an overlay, nothing to commit"
 		return 1
 	fi
-	cur=$(corePtrGet current) || cur=
-	if [ "$gen" != "$cur" ]; then
-		eerror "Mounted generation $gen is not current (${cur:-none}), refusing to commit"
-		return 1
-	fi
-	ebegin "Checking $stackTarget for users"
-	! stackBusy
-	eend $? "$stackTarget is in use, refusing to commit" || return 1
-	stackSignalsRemoveOnce
-	# Before the check for changes: a hook may create or remove files.
-	if ! stackHooks preCommit; then
-		eerror "Nothing committed"
-		return 1
-	fi
-	if [ "${1:-}" != force ] && upperCall isEmpty; then
-		einfo "No changes in the upper stage, skipping commit"
-		return 0
-	fi
-	coreCommit "$stackTarget"
+	einfo "Committing $stackName staged stack at $stackTarget"
+	stackDown commit "$@" && stackMount commit
 }
 
-# stackUmount [nocommit]
-stackUmount() {
-	local rc
-	einfo "Unmounting $stackName staged stack at $stackTarget"
+# stackDiscard: discard all changes, then the stack is mounted again.
+stackDiscard() {
+	einfo "Discarding the changes of $stackName staged stack at $stackTarget"
+	stackDown discard && stackMount discard
+}
+
+# stackDown <umount|commit|discard> [force]
+stackDown() {
+	local rc up
+	stackAction=$1
+	stackResult=none
+	stackDiscarded=no
+	stackGenOld=$(stackOverlayGen) || stackGenOld=$(stackLowerGen) || stackGenOld=
+	# A repeated unmount only cleans up, without hooks.
+	up=
+	if [ -n "$stackGenOld" ] || coreIsMountType "$stackLower" squashfs; then
+		up=1
+	fi
 	eindent
-	stackUmountSteps "$@"
+	[ -z "$up" ] || stackHooks preUmount
+	stackDownSteps "$@"
 	rc=$?
+	if [ -n "$up" ] && [ $rc -eq 0 ]; then
+		stackHooks postUmount
+	fi
 	eoutdent
 	return $rc
 }
 
-stackUmountSteps() {
-	local gen
+# stackDownSteps: the order is described in doc/design.rst, "Hooks". Up to
+# the commit, an error leaves the stack mounted with all its changes.
+stackDownSteps() {
+	local gen due
+	due=
 	if stackOverlayGen >/dev/null; then
-		if [ "${1:-}" != nocommit ]; then
-			if stackWantsCommit; then
-				stackCommitView || return 1
-			fi
-		fi
-		stackSignalsRemoveOnce
-		ebegin "Unmounting overlay at $stackTarget"
-		umount "$stackTarget"
-		eend $? "$stackTarget is in use" || return 1
-	elif [ "$upperPlugin" != none ] && [ "${1:-}" != nocommit ] && ! upperCall isEmpty; then
+		case $1 in
+		commit) due=1 ;;
+		umount) ! stackWantsCommit || due=1 ;;
+		esac
+	elif [ "$1" != discard ] && stackChanged; then
 		# The merged view is gone, a commit is impossible. Never discard
 		# changes silently.
 		eerror "The overlay at $stackTarget is not mounted, but the upper stage holds changes"
 		eerror "Mount the stack again to commit them, or discard them explicitly (stst discard $stackName)"
 		return 1
+	fi
+
+	if [ -z "$due" ] && stackChanged; then
+		stackHooks preDiscard
+	fi
+
+	stackBelowStacks || return 1
+	if [ -n "$due" ]; then
+		gen=$(corePtrGet current) || gen=
+		if [ "$stackGenOld" != "$gen" ]; then
+			eerror "Mounted generation $stackGenOld is not current (${gen:-none}), refusing to commit"
+			return 1
+		fi
+		ebegin "Checking $stackTarget for users"
+		! stackBusy
+		eend $? "$stackTarget is in use, refusing to commit" || return 1
+	fi
+
+	# With commit.fs=cross, the other file systems are part of the commit.
+	if [ -z "$due" ] || [ "${STST_COMMIT_FS:-$ststDef_commit_fs}" != cross ]; then
+		stackBelowUmount || return 1
+	fi
+	if [ -n "$due" ]; then
+		stackSignalsRemoveOnce
+		stackCommitView "${2:-}"
+		stackHooks postCommit
+		[ "$stackResult" != failed ] || return 1
+		stackBelowUmount || return 1
+	elif stackChanged; then
+		stackDiscarded=yes
+	fi
+
+	if stackOverlayGen >/dev/null; then
+		stackSignalsRemoveOnce
+		ebegin "Unmounting overlay at $stackTarget"
+		umount "$stackTarget"
+		eend $? "$stackTarget is in use" || return 1
 	fi
 
 	ebegin "Discarding upper $(upperCall describe)"
@@ -548,6 +689,21 @@ stackUmountSteps() {
 	rm -f "$stackRun/stack"
 	rmdir "$stackRun" 2>/dev/null
 	return 0
+}
+
+# stackCommitView [force]: commit the merged view, result in stackResult.
+# The -once signal files are gone already; without other changes there is
+# nothing to commit, also not for a commit signal. preCommit may change the
+# view, even back to the state without changes.
+stackCommitView() {
+	if [ "${1:-}" != force ] && ! stackChanged; then
+		einfo "No changes in the upper stage, skipping commit"
+		stackResult=unchanged
+		return 0
+	fi
+	stackHooks preCommit
+	stackResult=failed
+	coreCommit "$stackTarget" && stackResult=new
 }
 
 # stackLowerGen: generation of the squashfs mounted at stackLower, known
@@ -570,35 +726,7 @@ stackLowerGen() {
 	printf '%s\n' "${gen%.sqfs}"
 }
 
-# stackCommit [force]
-#
-# Commit while running: new generation from the merged view, then the
-# stack is mounted again on the new generation.
-stackCommit() {
-	local rc
-	einfo "Committing $stackName staged stack at $stackTarget"
-	eindent
-	stackCommitView "$@"
-	rc=$?
-	eoutdent
-	[ $rc -eq 0 ] || return $rc
-	# Nothing committed: the mounted generation is still current.
-	[ "$(stackOverlayGen)" = "$(corePtrGet current)" ] && return 0
-	stackUmount nocommit && stackMount
-}
-
 # --- Operations shared by the command stst and the OpenRC service -------
-
-# stackMountsBelow <path>: are there mounts below <path>?
-stackMountsBelow() {
-	local id parent dev root mp rest
-	while read -r id parent dev root mp rest; do
-		case $mp in
-		"$1"/*) return 0 ;;
-		esac
-	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
-	return 1
-}
 
 # stackClearTree <path>: remove the content of <path>, keep <path> itself.
 stackClearTree() {
@@ -611,6 +739,26 @@ stackClearTree() {
 		rm -rf "$f" || return 1
 	done
 	sync
+}
+
+# stackInitTree: commit the tree. With commit.fs=one and other file systems
+# below it, through a bind mount: it does not show them, but what they hide.
+# (-one-file-system of mksquashfs would leave them out, but not show what
+# they hide, and it drops all files of an overlay.)
+stackInitTree() {
+	local view rc
+	if [ "${STST_COMMIT_FS:-$ststDef_commit_fs}" = cross ] || [ -z "$(stackBelow)" ]; then
+		coreCommit "$stackTarget"
+		return
+	fi
+	einfo "Leaving out (commit.fs=one): $(stackBelow | tr '\n' ' ')"
+	stackEnsureRun || return 1
+	view=$stackRun/view
+	mkdir -p "$view" && mount --bind "$stackTarget" "$view" || return 1
+	coreCommit "$view"
+	rc=$?
+	umount "$view" && rmdir "$view" "$stackRun"
+	return $rc
 }
 
 # stackInit [clear]: first generation from the tree at the mount point.
@@ -629,13 +777,13 @@ stackInit() {
 		return 1
 	fi
 	# rm -rf must not reach into other file systems below the tree.
-	if [ "${1:-}" = clear ] && stackMountsBelow "$stackTarget"; then
+	if [ "${1:-}" = clear ] && [ -n "$(stackBelow)" ]; then
 		eerror "There are mounts below $stackTarget, refusing to clear it"
 		return 1
 	fi
 	einfo "Creating first generation of $stackName from $stackTarget"
 	eindent
-	mkdir -p "$stackStore" && coreCommit "$stackTarget"
+	mkdir -p "$stackStore" && stackInitTree
 	rc=$?
 	if [ $rc -eq 0 ] && [ "${1:-}" = clear ]; then
 		ebegin "Clearing $stackTarget"

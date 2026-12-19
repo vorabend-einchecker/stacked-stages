@@ -13,7 +13,9 @@ HOOKDIR ?= /etc/stst/hooks
 
 LIBFILES = $(wildcard lib/stst/*.sh)
 PLUGINDIRS = store upper ptr fsck
-HOOKDIRS = preCommit preCheckpoint
+HOOKDIRS = preMount postMount onMountFail onDegraded preUmount preDiscard \
+	preCommit postCommit postUmount preCheckpoint
+HOOKFILES = postMount/50-fstab preCheckpoint/50-openrc-deptree
 
 install:
 	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(SBINDIR) $(DESTDIR)$(INITDIR)
@@ -45,7 +47,10 @@ install:
 		install -d $(DESTDIR)$(HOOKDIR)/$$d && \
 		install -m 0644 hooks/$$d/README.rst $(DESTDIR)$(HOOKDIR)/$$d/ || exit 1 ; \
 	done
-	install -m 0755 hooks/preCheckpoint/50-openrc-deptree $(DESTDIR)$(HOOKDIR)/preCheckpoint/
+	install -m 0644 hooks/README.rst $(DESTDIR)$(HOOKDIR)/
+	for f in $(HOOKFILES); do \
+		install -m 0755 hooks/$$f $(DESTDIR)$(HOOKDIR)/$$f || exit 1 ; \
+	done
 
 test:
 	sh test/run.sh

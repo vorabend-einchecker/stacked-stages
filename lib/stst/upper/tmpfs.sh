@@ -59,7 +59,8 @@ upper_tmpfs_isEmpty() {
 	for f in "$stackUpperPath"/upper/* "$stackUpperPath"/upper/.*; do
 		case ${f##*/} in
 		# .stst-mnt: mount points that stst-init creates in the root stack.
-		'.' | '..' | .stst-mnt) continue ;;
+		# The -once signal files are requests, not changes.
+		'.' | '..' | .stst-mnt | .stst-commit-once | .stst-nocommit-once) continue ;;
 		esac
 		[ -e "$f" ] || [ -L "$f" ] || continue
 		return 1
