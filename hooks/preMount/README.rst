@@ -6,4 +6,6 @@ the root stack.
 
 Use it to prepare the store, e.g. to unlock an encrypted device.
 
+Access: the store at ``$STST_SOURCE``. The stack is not there yet.
+
 See ``../README.rst`` for the environment and the order of all hooks.

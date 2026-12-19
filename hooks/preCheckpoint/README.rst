@@ -11,4 +11,6 @@ part of the commit. The next boot folds it into the root file system.
 ``50-openrc-deptree`` removes the saved dependency cache of OpenRC if it is
 damaged, e.g. because the upper stage was full.
 
+Access: the running system at ``/``, read and write.
+
 See ``../README.rst`` for the environment and the order of all hooks.

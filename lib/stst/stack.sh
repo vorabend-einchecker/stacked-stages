@@ -312,6 +312,7 @@ stackComplete() {
 stackMount() {
 	local rc repeated result
 	stackAction=${1:-mount}
+	stackViewRecover || return 1
 	if [ "$stackAction" = mount ]; then
 		stackGenOld=
 		stackResult=
@@ -412,15 +413,6 @@ stackMountSteps() {
 	return 0
 }
 
-# stackBusy: is the stack in use? Without fuser it counts as in use.
-stackBusy() {
-	if ! command -v fuser >/dev/null 2>&1; then
-		eerror "fuser not found, cannot check whether $stackTarget is in use"
-		return 0
-	fi
-	fuser -m "$stackTarget" >/dev/null 2>&1
-}
-
 # --- Signal files -------------------------------------------------------
 #
 # Signal files in the root of the stack (doc/design.rst, "Signaldateien"):
@@ -450,10 +442,12 @@ stackSignalValid() {
 	return 0
 }
 
-# stackSignalsRemoveOnce: remove the -once signal files, so that they are
-# neither committed nor reused.
+# stackSignalsRemoveOnce [<path>]: remove the -once signal files from the
+# stack (as seen at <path>), so that they are neither committed nor reused.
 stackSignalsRemoveOnce() {
-	rm -f "${stackTarget%/}/.stst-commit-once" "${stackTarget%/}/.stst-nocommit-once"
+	local at
+	at=${1:-$stackTarget}
+	rm -f "${at%/}/.stst-commit-once" "${at%/}/.stst-nocommit-once"
 }
 
 # stackWantsCommit: commit when unmounting?
@@ -478,7 +472,8 @@ stackWantsCommit() {
 
 # What the hooks learn about the running operation: STST_ACTION (mount,
 # umount, commit, discard, checkpoint), STST_GEN_OLD, STST_RESULT (new,
-# unchanged, failed; none: no commit requested) and STST_DISCARDED.
+# unchanged, failed; none: no commit requested) and STST_DISCARDED. STST_VIEW
+# is set while the stack is at its auxiliary mount point (see stackView).
 stackAction=
 stackGenOld=
 stackResult=
@@ -514,9 +509,10 @@ stackHooks() {
 			STST_GEN_OLD=$stackGenOld
 			STST_RESULT=$stackResult
 			STST_DISCARDED=$stackDiscarded
+			STST_VIEW=$stackView
 			export STST_HOOK STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS \
 				STST_ACTION STST_GEN STST_GEN_FILE STST_GEN_OLD \
-				STST_RESULT STST_DISCARDED
+				STST_RESULT STST_DISCARDED STST_VIEW
 			exec "$file"
 		) </dev/null || ewarn "Hook $1/${file##*/} failed (exit code $?)"
 	done
@@ -530,14 +526,14 @@ stackChanged() {
 	[ "$upperPlugin" != none ] && ! upperCall isEmpty
 }
 
-# stackBelow: mount points below the target, innermost first, escaped as in
-# mountinfo (\040 for a space).
+# stackBelow <path>: mount points below <path>, innermost first, escaped as
+# in mountinfo (\040 for a space).
 stackBelow() {
 	local id parent dev root mp rest all
 	all=
 	while read -r id parent dev root mp rest; do
 		case $mp in
-		"$stackTarget"/*) all="$mp $all" ;;
+		"$1"/*) all="$mp $all" ;;
 		esac
 	done <"${STST_MOUNTINFO:-/proc/self/mountinfo}"
 	for mp in $all; do
@@ -551,7 +547,7 @@ stackBelow() {
 stackBelowStacks() {
 	local mp name rc
 	rc=0
-	for mp in $(stackBelow); do
+	for mp in $(stackBelow "$stackTarget"); do
 		if name=$(stackRecordFindTarget "$mp"); then
 			eerror "The stack $name is still mounted at $mp, unmount it first: umount.stst $mp"
 			rc=1
@@ -560,15 +556,139 @@ stackBelowStacks() {
 	return $rc
 }
 
+# stackUnescape <mount point from mountinfo>
+stackUnescape() {
+	printf '%b' "$(printf '%s' "$1" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')"
+}
+
 # stackBelowUmount: unmount everything below the target.
 stackBelowUmount() {
 	local mp
-	for mp in $(stackBelow); do
-		mp=$(printf '%b' "$(printf '%s' "$mp" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+	for mp in $(stackBelow "$stackTarget"); do
+		mp=$(stackUnescape "$mp")
 		ebegin "Unmounting $mp"
 		umount "$mp"
 		eend $? "$mp is in use" || return 1
 	done
+}
+
+# --- The view of a commit -------------------------------------------------
+#
+# A commit must not start while somebody uses the stack: open files would
+# go into the generation half written, and the stack could not be unmounted
+# afterwards. How do we know? fuser -m compares device numbers. On OverlayFS,
+# files have another one than the mount point, and fuser misses them; with a
+# bind mount, it finds every user of the whole file system behind it.
+#
+# The kernel knows exactly, and tells with the exit code of umount. Only, the
+# content is needed after the umount. So the stack gets a second mount point
+# first, the view:
+#
+#   mount --bind <target> <view>    the same overlay, mounted twice
+#   umount <target>                 fails if the target is in use: nothing has
+#                                   happened yet, give the view up
+#   mksquashfs <view> ...           nobody else knows the view, so nobody
+#                                   changes it while it is read
+#   umount <view>                   this ends the overlay
+#
+# The kernel counts users per mount, not per file system: the view does not
+# make the target busy, and it keeps the overlay alive when the target is
+# gone. Check and unmount are one step; nobody can slip in between.
+#
+# The bind mount also makes the difference between the two values of
+# commit.fs: --bind shows the stack without the mounts below it, but with
+# what they hide (one), --rbind shows them, too (cross). In both cases they
+# are unmounted at the target before the commit.
+#
+# If the commit fails, the same trick goes the other way round, and the stack
+# is back at the target with all its changes (stackViewBack). The same
+# happens if an earlier commit was interrupted and has left its view.
+
+# Path of the view while there is one.
+stackView=
+
+# stackViewOpen: move the stack from the target to the view.
+stackViewOpen() {
+	local bind
+	bind=--bind
+	[ "${STST_COMMIT_FS:-$ststDef_commit_fs}" != cross ] || bind=--rbind
+	stackView=$stackRun/view
+	ebegin "Moving the stack to $stackView"
+	# Private: where mounts are shared (systemd), the umounts at the target
+	# would otherwise reach the view.
+	mkdir -p "$stackView" && echo $$ >"$stackView.pid" &&
+		mount "$bind" "$stackTarget" "$stackView" &&
+		mount --make-rprivate "$stackView"
+	eend $? || {
+		stackViewClose
+		return 1
+	}
+	if ! stackBelowUmount; then
+		stackViewClose
+		return 1
+	fi
+	ebegin "Unmounting overlay at $stackTarget"
+	umount "$stackTarget"
+	eend $? "$stackTarget is in use" || {
+		stackViewClose
+		return 1
+	}
+}
+
+# stackViewReadOnly: for postCommit. The generation is built; what a hook
+# wrote into the stack now would be lost without a word.
+stackViewReadOnly() {
+	mount -o remount,bind,ro "$stackView" ||
+		ewarn "Cannot make $stackView read-only"
+}
+
+# stackViewClose: give the view up. A process that a hook has left there
+# cannot stop us: the lazy unmount takes the view away, and the kernel frees
+# the rest (the upper stage in the RAM) when the process ends.
+stackViewClose() {
+	local mp
+	if coreIsMountType "$stackView" overlay; then
+		for mp in $(stackBelow "$stackView"); do
+			umount "$(stackUnescape "$mp")" || break
+		done
+		if ! umount "$stackView"; then
+			ewarn "$stackView is in use (by a process of a hook?), detaching it"
+			umount -l "$stackView"
+		fi
+	fi
+	rmdir "$stackView" 2>/dev/null
+	rm -f "$stackView.pid"
+	stackView=
+	return 0
+}
+
+# stackViewBack: back from the view to the target.
+stackViewBack() {
+	ebegin "Moving the stack back to $stackTarget"
+	mount --rbind "$stackView" "$stackTarget" &&
+		mount --make-rprivate "$stackTarget" &&
+		mount -o remount,bind,rw "$stackTarget"
+	eend $? "The stack with its changes is still at $stackView" || return 1
+	stackViewClose
+}
+
+# stackViewRecover: an interrupted commit (killed, not a power loss) has left
+# the stack at its view. A commit that is still running keeps it.
+stackViewRecover() {
+	local pid
+	coreIsMountType "$stackRun/view" overlay || return 0
+	pid=$(cat "$stackRun/view.pid" 2>/dev/null)
+	if [ -n "$pid" ] && [ "$pid" != $$ ] && kill -0 "$pid" 2>/dev/null; then
+		eerror "A commit of $stackName is running (process $pid)"
+		return 1
+	fi
+	stackView=$stackRun/view
+	if stackOverlayGen >/dev/null; then
+		stackViewClose
+	else
+		ewarn "An interrupted commit has left the stack at $stackView"
+		stackViewBack
+	fi
 }
 
 # stackUmount: commit according to commit= and the signal files, unmount.
@@ -581,6 +701,7 @@ stackUmount() {
 # is mounted again.
 stackCommit() {
 	local gen
+	stackViewRecover || return 1
 	if ! stackOverlayGen >/dev/null; then
 		eerror "$stackName is not mounted with an overlay, nothing to commit"
 		return 1
@@ -599,6 +720,7 @@ stackDiscard() {
 stackDown() {
 	local rc up
 	stackAction=$1
+	stackViewRecover || return 1
 	stackResult=none
 	stackDiscarded=no
 	stackGenOld=$(stackOverlayGen) || stackGenOld=$(stackLowerGen) || stackGenOld=
@@ -639,38 +761,24 @@ stackDownSteps() {
 	if [ -z "$due" ] && stackChanged; then
 		stackHooks preDiscard
 	fi
-
 	stackBelowStacks || return 1
+
 	if [ -n "$due" ]; then
 		gen=$(corePtrGet current) || gen=
 		if [ "$stackGenOld" != "$gen" ]; then
 			eerror "Mounted generation $stackGenOld is not current (${gen:-none}), refusing to commit"
 			return 1
 		fi
-		ebegin "Checking $stackTarget for users"
-		! stackBusy
-		eend $? "$stackTarget is in use, refusing to commit" || return 1
-	fi
-
-	# With commit.fs=cross, the other file systems are part of the commit.
-	if [ -z "$due" ] || [ "${STST_COMMIT_FS:-$ststDef_commit_fs}" != cross ]; then
+		stackCommitSteps "${2:-}" || return 1
+	else
 		stackBelowUmount || return 1
-	fi
-	if [ -n "$due" ]; then
-		stackSignalsRemoveOnce
-		stackCommitView "${2:-}"
-		stackHooks postCommit
-		[ "$stackResult" != failed ] || return 1
-		stackBelowUmount || return 1
-	elif stackChanged; then
-		stackDiscarded=yes
-	fi
-
-	if stackOverlayGen >/dev/null; then
-		stackSignalsRemoveOnce
-		ebegin "Unmounting overlay at $stackTarget"
-		umount "$stackTarget"
-		eend $? "$stackTarget is in use" || return 1
+		! stackChanged || stackDiscarded=yes
+		if stackOverlayGen >/dev/null; then
+			stackSignalsRemoveOnce
+			ebegin "Unmounting overlay at $stackTarget"
+			umount "$stackTarget"
+			eend $? "$stackTarget is in use" || return 1
+		fi
 	fi
 
 	ebegin "Discarding upper $(upperCall describe)"
@@ -691,19 +799,32 @@ stackDownSteps() {
 	return 0
 }
 
-# stackCommitView [force]: commit the merged view, result in stackResult.
-# The -once signal files are gone already; without other changes there is
-# nothing to commit, also not for a commit signal. preCommit may change the
-# view, even back to the state without changes.
-stackCommitView() {
-	if [ "${1:-}" != force ] && ! stackChanged; then
-		einfo "No changes in the upper stage, skipping commit"
-		stackResult=unchanged
-		return 0
+# stackCommitSteps [force]: commit and unmount the overlay, result in
+# stackResult. Without changes there is nothing to commit, also not for a
+# commit signal. preCommit may change the stack, even back to the state
+# without changes. After an error, the stack is at the target again.
+stackCommitSteps() {
+	stackResult=unchanged
+	if [ "${1:-}" = force ] || stackChanged; then
+		stackResult=none
+		stackHooks preCommit
 	fi
-	stackHooks preCommit
-	stackResult=failed
-	coreCommit "$stackTarget" && stackResult=new
+	stackViewOpen || return 1
+	stackSignalsRemoveOnce "$stackView"
+	if [ "$stackResult" = unchanged ]; then
+		einfo "No changes in the upper stage, skipping commit"
+	elif coreCommit "$stackView"; then
+		stackResult=new
+	else
+		stackResult=failed
+	fi
+	stackViewReadOnly
+	stackHooks postCommit
+	if [ "$stackResult" = failed ]; then
+		stackViewBack
+		return 1
+	fi
+	stackViewClose
 }
 
 # stackLowerGen: generation of the squashfs mounted at stackLower, known
@@ -747,11 +868,11 @@ stackClearTree() {
 # they hide, and it drops all files of an overlay.)
 stackInitTree() {
 	local view rc
-	if [ "${STST_COMMIT_FS:-$ststDef_commit_fs}" = cross ] || [ -z "$(stackBelow)" ]; then
+	if [ "${STST_COMMIT_FS:-$ststDef_commit_fs}" = cross ] || [ -z "$(stackBelow "$stackTarget")" ]; then
 		coreCommit "$stackTarget"
 		return
 	fi
-	einfo "Leaving out (commit.fs=one): $(stackBelow | tr '\n' ' ')"
+	einfo "Leaving out (commit.fs=one): $(stackBelow "$stackTarget" | tr '\n' ' ')"
 	stackEnsureRun || return 1
 	view=$stackRun/view
 	mkdir -p "$view" && mount --bind "$stackTarget" "$view" || return 1
@@ -777,7 +898,7 @@ stackInit() {
 		return 1
 	fi
 	# rm -rf must not reach into other file systems below the tree.
-	if [ "${1:-}" = clear ] && [ -n "$(stackBelow)" ]; then
+	if [ "${1:-}" = clear ] && [ -n "$(stackBelow "$stackTarget")" ]; then
 		eerror "There are mounts below $stackTarget, refusing to clear it"
 		return 1
 	fi

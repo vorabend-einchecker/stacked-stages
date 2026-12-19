@@ -619,9 +619,10 @@ Transaktionen
 Commit
 ------
 
-#. Konsistenz herstellen (siehe `Konsistenz beim Commit`_).
+#. Hook ``preCommit``, bei Änderungen oder ``--force``.
+#. Konsistenz herstellen: Der Stapel zieht an die Hilfsstelle um (siehe
+   `Konsistenz beim Commit`_).
 #. Ohne Änderungen und ohne ``--force`` weiter mit ``postCommit``.
-#. Hook ``preCommit``.
 #. Neue Generationsnummer ``N`` bestimmen.
 #. ``genBuild`` nach ``gen/N.part`` aus der gemergten Sicht.
    Bei ``writable``: zuerst ``genClone current N.part``, dann ``rsync
@@ -630,7 +631,7 @@ Commit
    ``rename`` auf ``gen/N``, ``sync``.
 #. ``previous`` auf das bisherige ``current`` setzen.
 #. ``current`` auf ``N`` setzen.
-#. Upper verwerfen (nach ``postCommit``). Bei ``persist`` genügt es, dass ``base`` nicht mehr zu
+#. Hilfsstelle abräumen, Upper verwerfen (nach ``postCommit``). Bei ``persist`` genügt es, dass ``base`` nicht mehr zu
    ``current`` passt; das Leeren erfolgt sofort oder spätestens beim
    nächsten Start.
 #. Validierung gemäß ``validate=``; beim Default ``build`` wird ``valid``
@@ -748,9 +749,40 @@ Konsistenz beim Commit
 Ein Commit muss eine Sicht lesen, in die nicht gleichzeitig geschrieben
 wird. Stufen:
 
-Prüfen und verweigern
-   Wie bisher: ``fuser -m``; ist der Baum belegt, wird der Commit
-   verweigert und protokolliert.
+Umziehen und verweigern
+   Ist der Stapel belegt, wird der Commit verweigert. Ob er belegt ist,
+   entscheidet der Kernel mit ``umount``. Weil der Inhalt danach noch
+   gebraucht wird, bekommt der Stapel vorher einen zweiten Mountpunkt, die
+   Hilfsstelle (``/run/stst/<name>/view``)::
+
+      mount --bind <target> <view>    (commit.fs=cross: --rbind)
+      umount <target>                 belegt: Abbruch, nichts ist committet
+      mksquashfs <view> …
+      umount <view>                   erst das beendet das Overlay
+
+   Der Kernel zählt Benutzer pro Mount, nicht pro Dateisystem: Die
+   Hilfsstelle macht ``<target>`` nicht belegt und hält das Overlay am Leben.
+   Prüfen und Aushängen sind ein Schritt, dazwischen kann niemand eine Datei
+   öffnen. Während des Baus kennt nur stst die Hilfsstelle; ``<target>``
+   zeigt solange die alte Generation, nur lesbar.
+
+   * Scheitert der Commit, hängt stst den Stapel auf demselben Weg zurück,
+     mit allen Änderungen. Dasselbe geschieht beim nächsten Aufruf, wenn ein
+     Commit abgebrochen wurde und die Hilfsstelle noch da ist. Läuft er noch
+     (``view.pid``), wird der Aufruf verweigert.
+   * ``--make-rprivate`` ist nötig: Wo Mounts geteilt sind (systemd), würde
+     das Aushängen an ``<target>`` sonst die Hilfsstelle erreichen.
+   * ``postCommit`` sieht den Inhalt an der Hilfsstelle (``STST_VIEW``),
+     nur lesbar: Die Generation ist gebaut, Änderungen gingen verloren.
+   * Hält ein Prozess eines Hooks die Hilfsstelle fest, löst stst sie mit
+     ``umount -l``. Der Commit ist dann schon fertig.
+
+   Verworfen: ``fuser -m``. Es vergleicht Gerätenummern. Auf OverlayFS haben
+   Dateien eine andere als der Mountpunkt, ``fuser`` (psmisc 23.7, busybox)
+   sieht deshalb nur Arbeitsverzeichnisse; mit ``xino=on`` findet psmisc auch
+   die Dateien. Bei einem Bind-Mount meldet es dagegen alle Benutzer des
+   Dateisystems dahinter. Eine eigene Suche in ``/proc`` wäre ein Nachbau mit
+   derselben Lücke zwischen Prüfung und Aushängen.
 
 Shutdown vor ``localmount``
    ``localmount`` hängt beim Herunterfahren alle Dateisysteme aus und
@@ -1076,13 +1108,14 @@ Reihenfolge beim Aushängen:
 
 #. ``preUmount``.
 #. ``preDiscard``, falls Änderungen verworfen werden.
-#. Prüfung: Ist noch ein stst-Stapel darunter gemountet? Mit Commit auch:
-   Ist die gemountete Generation ``current``, ist der Stapel belegt? Dann
-   Abbruch; der Stapel bleibt mit seinen Änderungen gemountet.
-#. Andere Dateisysteme unter dem Stapel aushängen (bei Commit mit
-   ``commit.fs=cross`` erst nach dem Commit).
-#. Falls ein Commit verlangt ist: ``preCommit``, Bau, ``postCommit``.
-#. Overlay, Upper und Generation aushängen.
+#. Prüfung: Ist noch ein stst-Stapel darunter gemountet, oder ist (für einen
+   Commit) die gemountete Generation nicht ``current``? Dann Abbruch.
+#. Falls ein Commit verlangt ist: ``preCommit``, dann die Hilfsstelle anlegen.
+#. Andere Dateisysteme unter dem Stapel aushängen, dann das Overlay. Ist
+   etwas davon belegt: Abbruch; der Stapel bleibt mit seinen Änderungen
+   gemountet.
+#. Falls ein Commit verlangt ist: Bau, ``postCommit``, Hilfsstelle abräumen.
+#. Upper und Generation aushängen.
 #. ``postUmount``.
 
 ``stst commit`` und ``stst discard`` sind ein Aushängen und danach ein
@@ -1136,9 +1169,9 @@ Schalter ``--one-fs`` und ``--cross-fs`` (auch ``--one-filesystem``,
 ``--cross-filesystem``) gelten für einen einzelnen Aufruf.
 
 ``one`` (Default)
-   Der Stapel selbst, mit dem verdeckten Inhalt, ohne den fremden. Beim
-   Commit werden die anderen Dateisysteme vorher ausgehängt. ``stst init``
-   liest über einen nicht rekursiven Bind-Mount, der sie nicht zeigt.
+   Der Stapel selbst, mit dem verdeckten Inhalt, ohne den fremden. Der Bau
+   liest über einen nicht rekursiven Bind-Mount, der andere Dateisysteme
+   nicht zeigt.
 ``cross``
    Was man sieht: der fremde Inhalt, ohne den verdeckten.
 
@@ -1147,11 +1180,8 @@ verdeckten Inhalt nicht, und auf OverlayFS lässt es alle Dateien weg, weil
 sie dort eine andere Gerätenummer melden als ihr Verzeichnis (gemessen mit
 4.6.1, Kernel 6.18).
 
-Ob ein anderes Dateisystem belegt ist, zeigt erst das Aushängen:
-``fuser -m`` prüft bei einem Bind-Mount das ganze Dateisystem dahinter. Mit
-``one`` scheitert ein belegtes deshalb vor dem Commit, mit ``cross`` danach.
-Dann ist ``current`` schon die neue Generation, der Stapel aber noch auf der
-alten gemountet.
+Beim Commit hängt stst sie am Mountpunkt aus, bevor der Bau beginnt. Ist eines
+belegt, wird nichts committet; schon ausgehängte bleiben ausgehängt.
 
 Ein anderer stst-Stapel darunter wird nicht ausgehängt: Er folgt eigenen
 Regeln, und ein ``stst discard`` außen könnte innen einen Commit auslösen.
@@ -1221,7 +1251,7 @@ eine Warnung; der Stapel ist benutzbar (``onerror=ro``, Default). Mit
 gemountet, ein erneuter Aufbau setzt dort fort.
 
 Ein Commit im laufenden Betrieb wird verweigert, wenn der Stapel belegt
-ist (``fuser -m``), wenn kein Overlay gemountet ist oder wenn die
+ist, wenn kein Overlay gemountet ist oder wenn die
 gemountete Generation nicht ``current`` ist. Nach dem Commit wird der
 Stapel auf der neuen Generation neu aufgebaut; der flüchtige Upper ist
 damit verworfen.

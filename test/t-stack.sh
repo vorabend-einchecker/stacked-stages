@@ -8,7 +8,7 @@
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
-testRequire mksquashfs unsquashfs fuser
+testRequire mksquashfs unsquashfs
 testRequireRoot
 testLoadCore
 
@@ -82,8 +82,30 @@ stPid=$!
 sleep 1
 assertStatus 1 "commit while busy" stQuiet stackCommit
 assertEq 00003 "$(corePtrGet current)" "no generation while busy"
+assertEq C "$(cat "$STST_TARGET/file")" "changes kept while busy"
+[ -e "$stBase/run/t/view" ] && testFail "view left after a refused commit"
 kill "$stPid"
 wait "$stPid" 2>/dev/null
+
+# An open file, from the generation and from the upper (fuser -m misses them
+# on OverlayFS), and a running program.
+echo D >"$STST_TARGET/open"
+cp /bin/sleep "$STST_TARGET/prog"
+for stF in file open; do
+	exec 9<"$STST_TARGET/$stF"
+	assertStatus 1 "commit with open file ($stF)" stQuiet stackCommit
+	exec 9<&-
+done
+if "$STST_TARGET/prog" 0 2>/dev/null; then
+	"$STST_TARGET/prog" 30 &
+	stPid=$!
+	sleep 1
+	assertStatus 1 "commit with running program" stQuiet stackCommit
+	kill "$stPid"
+	wait "$stPid" 2>/dev/null
+fi
+assertEq 00003 "$(corePtrGet current)" "no generation while in use"
+rm "$STST_TARGET/open" "$STST_TARGET/prog"
 
 # --- unmount and signal files ------------------------------------------
 
@@ -325,12 +347,13 @@ assertStatus 0 "hooks: unmount without changes" stQuiet stackUmount
 assertEq 'preUmount postUmount ' "$(cut -d' ' -f1 "$stLog" | tr '\n' ' ')" "hooks: unmount without changes"
 rm -f "$stLog"
 
-# In use: refused after preUmount, stays mounted with its changes.
+# In use: refused after preCommit, stays mounted with its changes.
 stQuiet stackMount
 echo z >"$STST_TARGET/z"
 rm -f "$stLog"
 assertStatus 1 "hooks: commit while in use" stIn "$STST_TARGET" stackCommit
-stHookLog 'preUmount commit t gen=2 file=2.sqfs old=2 result=none discarded=no mounted' "hooks: in use"
+stHookLog 'preUmount commit t gen=2 file=2.sqfs old=2 result=none discarded=no mounted
+preCommit commit t gen=2 file=2.sqfs old=2 result=none discarded=no mounted' "hooks: in use"
 assertEq z "$(cat "$STST_TARGET/z")" "hooks: in use: changes kept"
 
 # A failed build is reported to postCommit; the stack stays mounted.
@@ -343,6 +366,70 @@ assertEq 'preUmount:none preCommit:none postCommit:failed ' \
 	"$(sed 's/ .*result=\([a-z]*\) .*/:\1/' "$stLog" | tr '\n' ' ')" "hooks: failed commit"
 assertEq z "$(cat "$STST_TARGET/z")" "hooks: failed commit: changes kept"
 rm -f "$stLog"
+
+# postCommit sees the stack at STST_VIEW, read-only; nobody else has it.
+rm -rf "$STST_HOOKDIR"
+for stH in preUmount preCommit postUmount postMount; do
+	stHook $stH/1 'echo "$STST_HOOK view=$STST_VIEW" >>"$stLog"'
+done
+stHook postCommit/1 'echo "z=$(cat "$STST_VIEW/z")" >>"$stLog"
+echo x 2>/dev/null >"$STST_VIEW/z" && echo written >>"$stLog"
+[ -e "$STST_TARGET/z" ] && echo "still at the target" >>"$stLog"
+echo "$STST_VIEW" >>"$stLog"'
+for stWant in failed new; do
+	(
+		# shellcheck disable=SC2317,SC2329
+		[ $stWant = new ] || coreCommit() { return 1; }
+		stQuiet stackCommit
+	)
+	stRest=
+	[ $stWant = failed ] || stRest='
+postUmount view=
+postMount view='
+	stHookLog "preUmount view=
+preCommit view=
+z=z
+$stBase/run/t/view$stRest" "view: $stWant"
+	[ -e "$stBase/run/t/view" ] && testFail "view: $stWant: left over"
+	echo rw >"$STST_TARGET/rw" || testFail "view: $stWant: target not writable"
+	assertEq z "$(cat "$STST_TARGET/z")" "view: $stWant: content"
+done
+
+# A process of a hook stays in the view: detached, the commit is fine.
+stHook postCommit/1 '(cd "$STST_VIEW" && exec sleep 5) >/dev/null 2>&1 &
+sleep 1'
+echo busyview >"$STST_TARGET/rw"
+stGen=$(corePtrGet current)
+assertStatus 0 "view: in use by a hook" stQuiet stackCommit
+[ "$stGen" != "$(corePtrGet current)" ] || testFail "view: in use by a hook: no generation"
+assertEq busyview "$(cat "$STST_TARGET/rw")" "view: in use by a hook: content"
+assertEq '' "$(coreMountsAt "$stBase/run/t/view")" "view: in use by a hook: still mounted"
+rm -f "$stLog"
+rm -rf "$STST_HOOKDIR"
+
+# A commit killed while it builds leaves the view. The next operation puts
+# the stack back, unless that commit is still running.
+for stNext in stackMount stackCommit stackUmount; do
+	echo "$stNext" >"$STST_TARGET/rw"
+	(
+		STST_FAULT=genBuild
+		stQuiet stackCommit
+	)
+	assertEq overlay "$(coreTopMount "$stBase/run/t/view" | cut -d' ' -f1)" "interrupted, $stNext: view"
+	sleep 30 &
+	stPid=$!
+	echo "$stPid" >"$stBase/run/t/view.pid"
+	assertStatus 1 "commit running, $stNext" stQuiet $stNext
+	kill "$stPid"
+	wait "$stPid" 2>/dev/null
+	[ $stNext != stackUmount ] || STST_COMMIT=shutdown
+	assertStatus 0 "interrupted, $stNext" stQuiet $stNext
+	[ $stNext != stackUmount ] || stQuiet stackMount
+	assertEq "$stNext" "$(cat "$STST_TARGET/rw")" "interrupted, $stNext: changes"
+	assertEq '' "$(coreMountsAt "$stBase/run/t/view")" "interrupted, $stNext: view gone"
+done
+STST_COMMIT=manual
+echo z >"$STST_TARGET/z"
 
 # preCommit changes the view; order, names and modes of the files.
 rm -rf "$STST_HOOKDIR"
@@ -420,15 +507,20 @@ STST_COMMIT_FS=
 [ -e "$stExt/external" ] || testFail "commit.fs=cross: content of the other file system gone"
 
 # One of them in use: nothing is committed.
-mount -t tmpfs stsub "$STST_TARGET/sub"
-echo open >"$STST_TARGET/sub/open"
 echo new3 >"$STST_TARGET/new"
 stGen=$(corePtrGet current)
-exec 9<"$STST_TARGET/sub/open"
-assertStatus 1 "below: in use" stQuiet stackCommit
-assertEq "$stGen" "$(corePtrGet current)" "below: in use: no new generation"
-assertEq new3 "$(cat "$STST_TARGET/new")" "below: in use: changes kept"
-exec 9<&-
+for STST_COMMIT_FS in one cross; do
+	mount -t tmpfs stsub "$STST_TARGET/sub"
+	echo open >"$STST_TARGET/sub/open"
+	exec 9<"$STST_TARGET/sub/open"
+	assertStatus 1 "below: in use ($STST_COMMIT_FS)" stQuiet stackCommit
+	exec 9<&-
+	assertEq "$stGen" "$(corePtrGet current)" "below: in use ($STST_COMMIT_FS): no new generation"
+	assertEq new3 "$(cat "$STST_TARGET/new")" "below: in use ($STST_COMMIT_FS): changes kept"
+	umount "$STST_TARGET/sub"
+done
+STST_COMMIT_FS=
+
 assertStatus 0 "below: discard" stQuiet stackDiscard
 assertEq new2 "$(cat "$STST_TARGET/new")" "below: discard"
 
@@ -482,6 +574,29 @@ if mount --bind "$stBase/fstab" /etc/fstab; then
 fi
 [ -n "$stHadFstab" ] || rm -f /etc/fstab
 stQuiet stackUmount
+
+# Shared mounts (systemd): the umounts at the target must not reach the view.
+stShared=$(testTmpDir)
+mkdir -p "$stShared/tree/sub" "$stShared/ext"
+echo external >"$stShared/ext/external"
+cat >"$stShared/script" <<'EOT'
+STST_FUNCTIONS=none
+. "$STST_LIBDIR/core.sh"
+. "$STST_LIBDIR/config.sh"
+. "$STST_LIBDIR/stack.sh"
+coreMsgInit
+STST_RUN=$1/run
+configParse "$1/store" "$1/tree" "name=shared,store=squashfs,commit.fs=cross,hookdir=/nonexistent"
+stackSetup && stackInit && stackMount && mount --bind "$1/ext" "$1/tree/sub" &&
+	stackCommit force && unsquashfs -l "$1/store/gen/00002.sqfs" | grep -q sub/external &&
+	stackUmount
+EOT
+if unshare -m --propagation shared true 2>/dev/null; then
+	export STST_LIBDIR
+	# shellcheck disable=SC2086
+	assertStatus 0 "shared mounts: commit" \
+		unshare -m --propagation shared $STST_SHELL "$stShared/script" "$stShared"
+fi
 
 # stst init with the same choice.
 mount --bind "$stExt" "$stTree/sub"

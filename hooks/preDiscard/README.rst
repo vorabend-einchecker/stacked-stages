@@ -8,4 +8,6 @@ stack.
 The changes are still visible below ``$STST_TARGET``: the last chance to save
 them.
 
+Access: the stack at ``$STST_TARGET``. What you write there is thrown away, too.
+
 See ``../README.rst`` for the environment and the order of all hooks.

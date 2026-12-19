@@ -9,4 +9,6 @@ it. stst unmounts other file systems below the stack itself. If the operation
 is refused later, e.g. because the stack is in use, the stack stays mounted,
 and nothing undoes what the hook did.
 
+Access: the stack at ``$STST_TARGET``, read and write.
+
 See ``../README.rst`` for the environment and the order of all hooks.

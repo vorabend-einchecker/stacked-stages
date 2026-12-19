@@ -24,12 +24,33 @@ Unmounting:
 * ``preUmount``
 * ``preDiscard``, if there are changes and no commit is requested
 * if a commit is requested: ``preCommit`` (with changes or ``--force``), the
-  commit, ``postCommit``
+  stack moves from ``$STST_TARGET`` to ``$STST_VIEW`` (refused if it is in use),
+  the commit, ``postCommit``
 * the stack is unmounted
 * ``postUmount``
 
 ``stst commit`` and ``stst discard`` unmount the stack and mount it again, with
 all these hooks. The root stack has only ``preCheckpoint``, at shutdown.
+
+Access to the content
+---------------------
+
+Use the variables instead of fixed paths; which one fits depends on the hook:
+
++-------------------------------------+-------------------------------------+
+| Hook                                | Content of the stack                |
++=====================================+=====================================+
+| ``postMount``, ``preUmount``,       | ``$STST_TARGET``                    |
+| ``preDiscard``, ``preCommit``,      |                                     |
+| ``preCheckpoint``                   |                                     |
++-------------------------------------+-------------------------------------+
+| ``onDegraded``                      | ``$STST_TARGET``, read-only         |
++-------------------------------------+-------------------------------------+
+| ``postCommit``                      | ``$STST_VIEW``, read-only           |
++-------------------------------------+-------------------------------------+
+| ``preMount``, ``onMountFail``,      | none                                |
+| ``postUmount``                      |                                     |
++-------------------------------------+-------------------------------------+
 
 Environment
 -----------
@@ -48,6 +69,8 @@ Environment
 ``STST_RESULT``
    ``new``, ``unchanged`` or ``failed`` after a requested commit, otherwise
    ``none``; empty with ``mount``
+``STST_VIEW``
+   only in ``postCommit``: auxiliary mount point with the committed content
 ``STST_DISCARDED``
    ``yes`` in ``postUmount`` if changes were thrown away, otherwise ``no``;
    empty with ``mount``

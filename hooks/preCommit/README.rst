@@ -7,4 +7,8 @@ Runs before a new generation is built, if there are changes or with
 What a hook creates or removes below ``$STST_TARGET`` becomes part of the
 commit, e.g. to clean up build files.
 
+Access: the stack at ``$STST_TARGET``, read and write. The stack may turn out to
+be in use afterwards; then there is no commit, and the changes of the hook stay
+in the stack.
+
 See ``../README.rst`` for the environment and the order of all hooks.

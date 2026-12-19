@@ -8,7 +8,7 @@
 #
 # SPDX-License-Identifier: GPL-2.0-only
 
-testRequire mksquashfs unsquashfs fuser
+testRequire mksquashfs unsquashfs
 testRequireRoot
 testLoadCore
 
