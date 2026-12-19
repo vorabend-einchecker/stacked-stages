@@ -64,6 +64,8 @@ Repository layout
    openrc/       OpenRC services
    sbin/stst     multicall frontend: stst, mount.stst, umount.stst, stst-init
    lib/stst/     core library and plugins (store/, upper/, ptr/, fsck/)
+   hooks/        hooks installed by make install
+   examples/     example configuration and hooks to pick from
    test/         test runner and tests, test/power/: virtual machine
 
 Installation and use

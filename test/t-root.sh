@@ -401,6 +401,72 @@ if rtBoot 'stst.root=store=plain,commit=manual'; then
 	assertEq '00001 ' "$(rtDeltas)" "empty force: delta written"
 fi
 
+# Hooks. A full upper truncates the dependency cache of OpenRC; the hook
+# removes it, also from the root file system (with the fold). The example
+# hook refuses the checkpoint, unless it was requested.
+rtHooks=/etc/stst/hooks/preCheckpoint
+rtFull='mkdir -p /run/openrc; seq 20000 >/run/openrc/deptree; echo x >/run/openrc/depconfig
+dd if=/dev/zero of=/fill bs=64k 2>/dev/null
+cp /run/openrc/dep* /var/cache/rc/; stat -c %s /var/cache/rc/deptree >/results/size
+export RC_CACHEDIR=/var/cache/rc'
+rtFresh
+mkdir -p "$rtFake$rtHooks" "$rtFake/var/cache/rc"
+cp "$TEST_TOPDIR/hooks/preCheckpoint/50-openrc-deptree" "$rtFake$rtHooks/"
+echo good >"$rtFake/var/cache/rc/deptree"
+echo good >"$rtFake/var/cache/rc/depconfig"
+rtScript="$rtFull; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,upper.opts=size=1m'; then
+	[ "$(cat "$rtRes/size")" -lt 100000 ] || testFail "deptree hook: upper not full"
+	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "deptree hook: service"
+	grep -q 'removing the dependency cache' "$rtRes/script.out" || testFail "deptree hook: message"
+fi
+# The next boot folds. Now the copy is complete and must stay.
+rtScript="ls /var/cache/rc >/results/cache; rm /fill
+$(echo "$rtFull" | grep -v '^dd'); $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,upper.opts=size=1m'; then
+	assertEq '' "$(cat "$rtRes/cache")" "deptree hook: cache gone after the fold"
+	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "deptree hook: service, complete copy"
+fi
+rtScript='wc -l </var/cache/rc/deptree >/results/cache'
+if rtBoot 'stst.root=store=plain,commit=manual'; then
+	assertEq 20000 "$(cat "$rtRes/cache")" "deptree hook: complete copy kept"
+fi
+
+# The hooks also run without changes, but not without a checkpoint.
+rtFresh
+mkdir -p "$rtFake$rtHooks"
+printf '#!/bin/sh\necho hook >/etc/hooked\n' >"$rtFake$rtHooks/10-create"
+chmod 0755 "$rtFake$rtHooks/10-create"
+rtScript="$rtCheckpoint"
+if rtBoot 'stst.root=store=plain,commit=manual'; then
+	assertEq '' "$(rtDeltas)" "hook: not run with commit=manual"
+fi
+if rtBoot 'stst.root=store=plain'; then
+	assertEq '00001 ' "$(rtDeltas)" "hook: created file causes a delta"
+fi
+rtScript=
+if rtBoot 'stst.root=store=plain,commit=manual'; then
+	assertEq hook "$(cat "$rtFake/etc/hooked" 2>/dev/null)" "hook: created file folded"
+fi
+
+rtFresh
+mkdir -p "$rtFake$rtHooks"
+cp "$TEST_TOPDIR/examples/hooks/preCheckpoint/90-refuse-full-upper" "$rtFake$rtHooks/"
+rtFill='dd if=/dev/zero of=/fill bs=64k 2>/dev/null'
+rtScript="$rtFill; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,upper.opts=size=4m'; then
+	assertEq 'checkpoint=1' "$(cat "$rtRes/checkpoint")" "full upper: service fails"
+	assertEq '' "$(rtDeltas)" "full upper: no delta"
+fi
+rtScript="echo new >/etc/new; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,upper.opts=size=4m'; then
+	assertEq '00001 ' "$(rtDeltas)" "upper with space: delta written"
+fi
+rtScript="$rtFill; /src/sbin/stst commit /; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,upper.opts=size=4m'; then
+	assertEq '00001 ' "$(rtDeltas)" "full upper, requested: delta written"
+fi
+
 # rsync only in the new state: the fold runs the one of the view with its
 # libraries. The root file system of this boot has none.
 if command -v ldd >/dev/null; then

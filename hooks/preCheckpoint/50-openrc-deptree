@@ -1,0 +1,25 @@
+#!/bin/sh
+#
+# stst hook: never keep a damaged dependency cache of OpenRC
+#
+# At shutdown, OpenRC saves its dependency cache with a plain copy. If the
+# upper stage is full, the copy is truncated or empty, and with the commit
+# it would stay: the next boot starts only some services, or none.
+#
+# /run/openrc still has the original here. If the copy differs, remove it:
+# OpenRC then creates the cache anew at the next boot.
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+run=${RC_SVCDIR:-/run/openrc}
+# OpenRC before 0.62 has no RC_CACHEDIR.
+cache=${RC_CACHEDIR:-${RC_LIBEXECDIR:-/usr/libexec/rc}/cache}
+
+for file in deptree depconfig; do
+	[ -e "$cache/$file" ] || continue
+	cmp -s "$run/$file" "$cache/$file" && continue
+	echo "$cache/$file is not a copy of $run/$file, removing the dependency cache"
+	rm -f "$cache/deptree" "$cache/depconfig"
+	exit
+done
+exit 0

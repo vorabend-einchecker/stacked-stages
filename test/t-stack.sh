@@ -246,6 +246,49 @@ assertStatus 0 "repeated mount after the fix" stQuiet stackMount
 assertEq "overlay stst:t@$(corePtrGet current)" "$(coreTopMount "$STST_TARGET")" "overlay after repeated mount"
 stQuiet stackUmount
 
+# --- hooks -------------------------------------------------------------
+
+STST_HOOKDIR=$stBase/hooks
+mkdir -p "$STST_HOOKDIR/preCommit/30-dir"
+stHook() {
+	printf '#!/bin/sh\n%s\n' "$2" >"$STST_HOOKDIR/preCommit/$1"
+	chmod 0755 "$STST_HOOKDIR/preCommit/$1"
+}
+stHook 20-second 'echo "second $STST_HOOK $STST_NAME" >>"$STST_TARGET/hooked"'
+stHook 10-first 'echo first >"$STST_TARGET/hooked"; rm -f "$STST_TARGET/junk"'
+stHook 40-old.bak 'echo backup >>"$STST_TARGET/hooked"'
+stHook 50-off 'echo off >>"$STST_TARGET/hooked"'
+chmod 0644 "$STST_HOOKDIR/preCommit/50-off"
+
+# The hooks also run with an empty upper; what they create is committed.
+stQuiet stackMount
+stGen=$(corePtrGet current)
+assertStatus 0 "hooks: commit without changes" stQuiet stackCommit
+[ "$stGen" != "$(corePtrGet current)" ] || testFail "hooks: no commit of a created file"
+[ -e "$STST_TARGET/hooked" ] || testFail "hooks: not run without changes"
+echo junk >"$STST_TARGET/junk"
+assertStatus 0 "hooks: commit" stQuiet stackCommit
+assertEq 'first
+second preCommit t' "$(cat "$STST_TARGET/hooked")" "hooks: order, names, environment"
+[ -e "$STST_TARGET/junk" ] && testFail "hooks: removed file committed"
+
+# A failing hook prevents the commit; the changes stay in the upper.
+stGen=$(corePtrGet current)
+stHook 15-refuse 'exit 3'
+echo kept >"$STST_TARGET/kept"
+assertStatus 1 "hooks: commit refused" stQuiet stackCommit
+assertEq "$stGen" "$(corePtrGet current)" "hooks: no new generation"
+assertEq kept "$(cat "$STST_TARGET/kept")" "hooks: changes still there"
+STST_COMMIT=shutdown
+assertStatus 1 "hooks: unmount refused" stQuiet stackUmount
+STST_COMMIT=manual
+assertStatus 0 "hooks: unmount without commit" stQuiet stackUmount nocommit
+# No commit, no hook.
+stQuiet stackMount
+assertStatus 0 "hooks: unmount with commit=manual" stQuiet stackUmount
+STST_COMMIT=
+STST_HOOKDIR=
+
 # --- upper none --------------------------------------------------------
 
 STST_UPPER=none

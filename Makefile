@@ -9,6 +9,7 @@ DESTDIR ?=
 LIBDIR ?= $(PREFIX)/lib/stst
 SBINDIR ?= /sbin
 INITDIR ?= /etc/init.d
+HOOKDIR ?= /etc/stst/hooks
 
 LIBFILES = $(wildcard lib/stst/*.sh)
 PLUGINDIRS = store upper ptr fsck
@@ -39,6 +40,8 @@ install:
 	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
 		openrc/stst-fsck.initd >$(DESTDIR)$(INITDIR)/stst-fsck
 	chmod 0755 $(DESTDIR)$(INITDIR)/stst-fsck
+	install -d $(DESTDIR)$(HOOKDIR)/preCheckpoint
+	install -m 0755 hooks/preCheckpoint/* $(DESTDIR)$(HOOKDIR)/preCheckpoint/
 
 test:
 	sh test/run.sh
