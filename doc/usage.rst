@@ -50,8 +50,8 @@ Installation
 This installs ``/sbin/stst`` with the helpers ``mount.stst``,
 ``umount.stst`` and ``stst-init``, the library in ``/usr/lib/stst``, the
 init scripts ``/etc/init.d/stst``, ``/etc/init.d/stst-shutdown`` and
-``/etc/init.d/stst-checkpoint``, the hook ``50-openrc-deptree`` (see
-`Hooks`_), and the empty directory ``/.stst-mnt`` for the root stack. stst
+``/etc/init.d/stst-checkpoint``, the directories for hooks in
+``/etc/stst/hooks`` (see `Hooks`_), and the empty directory ``/.stst-mnt`` for the root stack. stst
 needs the kernel modules ``loop``, ``squashfs``
 and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
 (package ``squashfs-tools``) and ``fuser``; committing the root stack also
@@ -388,7 +388,8 @@ Hooks
 
 Hooks are your own programs at fixed points of a commit: executable files
 in ``/etc/stst/hooks/<hook>/`` (option ``hookdir``), run in the order of
-their names.
+their names. ``make install`` creates these directories with a short
+``README.rst`` in each.
 
 ``preCommit``
    Before a new generation is built; all stacks except the root stack.
@@ -398,8 +399,9 @@ their names.
 They run whenever a commit is due, also without any changes so far: a hook
 may create or remove files in the stack, and they become part of the
 commit. A hook that writes every time causes a commit every time. Without a
-commit (``commit=manual``, ``.stst-nocommit-once``), no hook runs. An exit code other than 0 prevents it:
-the root stack then loses the changes since the last boot; any other stack
+commit (``commit=manual``, ``.stst-nocommit-once``), no hook runs.
+
+An exit code other than 0 prevents the commit: the root stack then loses the changes since the last boot; any other stack
 stays mounted with its changes, which are lost if the system goes down.
 
 A hook finds ``STST_HOOK``, ``STST_NAME``, ``STST_SOURCE``,
