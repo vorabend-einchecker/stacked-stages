@@ -24,6 +24,7 @@ cat >"$STST_CONFDIR/stst.svc" <<EOT
 STST_SOURCE=$orBase/store
 STST_TARGET=$orBase/target
 STST_STORE=squashfs
+STST_COMMIT=manual
 STST_SQUASHFS_OPTS='-force-uid|root|-force-gid|root'
 EOT
 
@@ -86,7 +87,8 @@ assertStatus 0 "discard" svcQuiet discard
 assertEq B "$(cat "$orBase/target/file")" "discard"
 
 # A changed configuration does not affect the mounted stack.
-printf 'STST_COMMIT=shutdown\n' >>"$STST_CONFDIR/stst.svc"
+# Without STST_COMMIT, the default commits.
+sed -i '/^STST_COMMIT=/d' "$STST_CONFDIR/stst.svc"
 echo D >"$orBase/target/file"
 assertStatus 0 "stop" svcQuiet stop
 assertEq 00003 "$(orInfo current)" "stop uses the mounted definition (commit=manual)"
@@ -96,7 +98,7 @@ assertEq 00003 "$(orInfo current)" "stop uses the mounted definition (commit=man
 assertStatus 0 "start again" svcQuiet start
 echo E >"$orBase/target/file"
 assertStatus 0 "stop with commit" svcQuiet stop
-assertEq 00004 "$(orInfo current)" "commit=shutdown at stop"
+assertEq 00004 "$(orInfo current)" "default commit=shutdown at stop"
 
 assertStatus 0 "validate" svcQuiet validate
 assertStatus 0 "gc" svcQuiet gc
