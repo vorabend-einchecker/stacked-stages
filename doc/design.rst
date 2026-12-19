@@ -804,7 +804,7 @@ fstab
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``mode``       | ``sealed``, ``maint``                      | ``sealed``     | Betriebsmodus                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``commit``     | ``none``, ``manual``, ``shutdown``,        | ``manual``     | Auslöser für Commits                         |
+| ``commit``     | ``none``, ``manual``, ``shutdown``,        | ``shutdown``   | Auslöser für Commits                         |
 |                | ``idle``                                   |                |                                              |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``keep``       | Anzahl                                     | ``1``          | Aufzubewahrende Generationen für ``gc``      |
@@ -863,6 +863,14 @@ fstab
 |                |                                            |                | ``--checksum``); ``auto``: nach              |
 |                |                                            |                | ``stst commit / --force``                    |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``fsck``       | ``auto``, ``force``, ``off``               | ``auto``       | Prüfung des Träger-Dateisystems vor dem Bau  |
+|                |                                            |                | des Root-Stapels                             |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+
+Default von ``commit`` (Architektenentscheidung): ``shutdown`` für alle
+Stapel. Welche Einsatzfälle überwiegen werden, ist nicht abzuschätzen;
+maßgeblich ist das Verhalten der Vorgänger-Scripte. Dort war der Commit beim
+Abbau der Normalfall und das Verwerfen die Wahl des Admins.
 
 Kompressor-Defaults: Bei zwei Schichten immer ``xz``. Bei drei oder mehr
 Schichten ``zstd`` für Zwischenschichten und ``xz`` für die unterste.
@@ -1785,48 +1793,97 @@ Absturz während des Checkpoints oder Folds:
 Dateisystem-Prüfung der unteren Schicht
 ---------------------------------------
 
-Zurückgestellt, bis allgemein geklärt ist, wie eine Prüfung vor dem
-Stapelbau umgesetzt wird; die Befunde und der Entwurf bleiben hier
-festgehalten. Mit aktivem stst prüft niemand mehr das Root-Dateisystem: Der
-``fsck``-Dienst von OpenRC läuft erst nach dem Wechsel, und der Fold
-schreibt künftig genau auf dieses Dateisystem. ``stst-init`` soll es
-deshalb vor der Nutzung prüfen.
+Mit aktivem stst prüft OpenRC das Root-Dateisystem nicht mehr: Sein Dienst
+``fsck`` läuft erst nach dem Wechsel und sieht das Overlay. Der Fold
+schreibt aber genau auf dieses Dateisystem. ``stst-init`` prüft es deshalb,
+vor dem Fold und vor dem Stapelbau (``lib/stst/fsck.sh``). Geprüft wird nur
+das Träger-Dateisystem von Root und Deltas; eigene Volumes mit Generationen
+prüft OpenRC über die ``fstab``.
 
-Befunde am RPi (f2fs auf LVM):
+Leitlinie (Architektenentscheidung): die Arbeitsweise von OpenRC imitieren,
+mit Plugins für Abweichungen einzelner Dateisysteme.
 
-* ``fsck.f2fs -f`` prüft ein read-only gemountetes Dateisystem (in der
-  Notfall-Shell von ``stst.onerror=shell`` geprüft).
-* Der ``fsck``-Dienst von OpenRC scheitert dagegen im Preen-Modus
-  (``-p``) auf dem read-only gemounteten Root: „Mounted device!“, „Check
-  FS only on RO mounted device“, „Failed to open the device!“,
-  „Operational error“.
-* Ein beschreibbar gemountetes Dateisystem wird nie geprüft; das richtet
-  Schaden an.
+Befunde (Alpine 3.25, e2fsprogs, f2fs-tools 1.17; Quelltext 1.16):
 
-Ablauf: in ``stst-init`` nach dem Remount auf ``ro`` und vor dem Fold.
-Hat die Prüfung repariert, ist der Zustand des Kernels (Caches des noch
-gemounteten Dateisystems) veraltet; dann Neustart, wie bei ``e2fsck`` auf
-dem Root üblich. Der nächste Lauf findet ein sauberes Dateisystem, eine
-Schleife entsteht nicht.
+* Auf dem read-only gemounteten Root arbeitet ``e2fsck -p`` normal und
+  meldet nach einer Reparatur 3. ``fsck.f2fs -p`` verweigert die Arbeit
+  (Exit-Code 8); ``-f`` prüft und repariert, meldet danach aber nur 1.
+* In beiden Fällen sieht der Kernel nach der Reparatur noch den alten
+  Stand. Das ist der Grund für den Neustart, den OpenRC bei 2 und 3
+  auslöst (``reboot -f``, ohne Zähler).
+* Ausgehängt arbeitet ``fsck.f2fs -p`` normal, und nach dem erneuten Mount
+  ist der reparierte Stand sichtbar.
+* ``-p`` verlässt sich bei beiden auf das Kennzeichen im Dateisystem. Einen
+  unbemerkten Schaden findet nur ``-f``.
 
-Optionen in ``stst.root=`` (Entwurf):
+Exit-Codes und Reaktion:
 
-``fsck=auto|force|off``
-   ``auto`` prüft nur, wenn das Dateisystem es verlangt (bei f2fs das
-   Kennzeichen „needs fsck“; wie es sich von außen lesen lässt, ist zu
-   klären), ``force`` immer.
-``fsck.opts=<liste>``
-   Optionen für ``fsck.<typ>``, z. B. ``-f``; Listenwerte mit ``|``.
-   Alternativ das ganze Kommando; noch zu diskutieren.
++---------------------+-----------------------------+---------------------------------------------+
+| Exit-Code           | Bedeutung                   | Reaktion                                    |
++=====================+=============================+=============================================+
+| 0                   | sauber                      | weiter                                      |
++---------------------+-----------------------------+---------------------------------------------+
+| 1                   | repariert                   | weiter                                      |
++---------------------+-----------------------------+---------------------------------------------+
+| 2, 3                | repariert, Neustart nötig   | zweiter, erzwungener Lauf; sauber: Neustart,|
+|                     |                             | sonst Fehlermodus                           |
++---------------------+-----------------------------+---------------------------------------------+
+| 8                   | Prüfung nicht möglich       | Warnung, weiter                             |
++---------------------+-----------------------------+---------------------------------------------+
+| alle anderen        | nicht repariert             | Fehlermodus                                 |
++---------------------+-----------------------------+---------------------------------------------+
 
-Fehlerverhalten (nicht reparierbar): ``stst.onerror``.
+Der zweite Lauf ersetzt den Neustart nicht. Er belegt, dass die Reparatur
+gehalten hat, und verhindert ohne Zähler oder Kennzeichen eine
+Neustartschleife; ein Ablageort auf einem defekten Dateisystem ist nicht
+nötig. Er läuft mit ``-f``, weil der erste das Dateisystem als sauber
+markiert hat.
 
-Gemeinsame Grundlage, später: eine frühe Phase mit ausgehängtem Root.
-``stst-init`` kopiert busybox, ``fsck.<typ>`` und Bibliotheken auf einen
-tmpfs, wechselt per ``pivot_root`` dorthin, hängt das Root-Gerät aus,
-arbeitet und kehrt zurück. Dieselbe Phase dient der Prüfung ohne Mount,
-dem Fold und dem Fernziel „Offline-Änderung“ (siehe `Betriebsarten`_).
-Die Prüfung auf dem read-only Mount ist der einfache erste Schritt.
+Plugins (``lib/stst/fsck/<typ>.sh``, sonst ``default.sh``) liefern das
+Kommando für ``auto`` und ``force``, übersetzen den Exit-Code in die übliche
+Bedeutung und sagen, ob das Dateisystem gemountet (``mounted``) oder
+ausgehängt (``detached``) geprüft wird. Alles andere ist Sache des Kerns,
+auch das Aushängen, damit spätere Plugins es mitbenutzen können.
+
+Prüfung im ausgehängten Zustand: ``stst-init`` kopiert Shell, ``mount``,
+``umount``, ``pivot_root``, ``chroot`` und ``fsck.<typ>`` mit Bibliotheken auf
+einen tmpfs (unter 3 MB), wechselt dorthin, hängt das Root-Dateisystem aus,
+prüft, mountet es neu, kehrt zurück und startet sich selbst neu
+(``fsck-detached.sh``). Die Bibliotheken nennt der dynamische Lader
+(``--list``), denn ``ldd`` fehlt auf schlanken Systemen. Scheitert die
+Vorbereitung, bleibt alles wie zuvor, und es gilt „Prüfung nicht möglich“.
+Lässt sich das Dateisystem danach nicht mehr mounten, bleibt nur eine Shell
+im RAM. Dieselbe Phase kann später dem Fernziel „Offline-Änderung“ dienen
+(siehe `Betriebsarten`_).
+
+``/forcefsck`` und ``forcefsck`` auf der Kernel-Kommandozeile gelten wie bei
+OpenRC; ``fsck=off`` geht vor:
+
+* Im laufenden System liegt die Datei im Upper. ``stst-checkpoint`` legt sie
+  beim Shutdown direkt auf das Träger-Dateisystem, unabhängig von
+  ``commit=``. In ein Delta gelangt sie nie, sonst brächte der Fold sie nach
+  jeder Prüfung zurück.
+* Auf dem Träger wird sie nur nach einer erfolgreichen Prüfung gelöscht. Nach
+  einer Reparatur mit Neustart folgt also noch eine erzwungene Prüfung.
+* Danach wird sie im Stapel weitergereicht: OpenRC prüft damit die übrigen
+  Dateisysteme und löscht sie dort selbst.
+
+Fehlermodus, wenn die Reparatur scheitert: Das System wird gebraucht, also
+wird der Stapel gebaut, aber nichts schreibt auf das defekte Dateisystem.
+Kein Fold (die Deltas werden gestapelt), kein Checkpoint, ``stst commit /``
+wird abgelehnt. Das Ergebnis steht in ``/run/stst/<name>/fsck``.
+
+Meldung an OpenRC: Der Dienst ``stst-fsck`` scheitert im Fehlermodus. Ohne
+Root-Stapel startet er immer. Von selbst hängt nichts von ihm ab. ``rc-abort``
+(der Weg von OpenRC) wurde verworfen, weil der Runlevel abbräche und das
+Gerät nicht mehr erreichbar wäre. Wer das strenge Verhalten will, trägt
+``rc_need="stst-fsck"`` in ``conf.d`` ein. Versuch mit OpenRC 0.64.3: Bei
+``localmount`` oder ``fsck`` starten dann weder Netzwerk noch ``sshd``.
+
+Die ``fstab`` wird bewusst nicht ausgewertet, auch nicht ihre Prüfnummer:
+Sie beschreibt den Start ohne Root-Stapel. Dann prüft OpenRC selbst.
+
+Getestet mit beschädigten Dateisystemen in der VM (``test/power/fsck.py``).
 
 Verkettung zum ursprünglichen Init
 ----------------------------------
@@ -2174,10 +2231,6 @@ Offene Punkte und zu verifizierende Annahmen
   ``stst-init``? (``init=`` reicht das Initramfs durch, am RPi geprüft.)
 * Root-Commit beim Shutdown: Reihenfolge ``killprocs``, ``savecache``
   und ``mount-ro`` im OpenRC-Shutdown-Runlevel auf Alpine und Gentoo.
-* Mit der Prüfung vor dem Stapelbau (zurückgestellt): Exit-Codes von
-  ``fsck.f2fs``, Kennzeichen „needs fsck“, und warum der ``fsck``-Dienst
-  von OpenRC bei aktivem Root-Stapel nicht scheitert (das Root-Gerät
-  hängt dann unter ``/.stst-mnt/lower``, nicht unter ``/``).
 * Geklärt (mksquashfs 4.6.1, Kernel 6.18): ``mksquashfs`` übernimmt
   Whiteouts, ``trusted.overlay.opaque`` und ``security.capability``
   unverändert, OverlayFS wertet Whiteouts und Opaque-Kennzeichen aus

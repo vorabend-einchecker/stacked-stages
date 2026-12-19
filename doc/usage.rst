@@ -399,7 +399,7 @@ Options
 | ``upper.opts``     | list of tmpfs mount options, e.g. ``size=2g``;       |
 |                    | merged with the default ``mode=0755``                |
 +--------------------+------------------------------------------------------+
-| ``commit``         | ``manual`` (default) or ``shutdown``                 |
+| ``commit``         | ``shutdown`` (default) or ``manual``                 |
 +--------------------+------------------------------------------------------+
 | ``keep``           | generations to keep (default 1)                      |
 +--------------------+------------------------------------------------------+
@@ -420,6 +420,10 @@ Options
 +--------------------+------------------------------------------------------+
 | ``squashfs.opts``  | list of further mksquashfs arguments; a value that   |
 |                    | is set, also an empty one, replaces the default      |
++--------------------+------------------------------------------------------+
+| ``fsck``           | check of the root file system before the root stack  |
+|                    | is built: ``auto`` (default), ``force`` or ``off``   |
+|                    | (see ``doc/rootfs.rst``)                             |
 +--------------------+------------------------------------------------------+
 | ``delta.format``   | format of the checkpoints of the root stack; only    |
 |                    | ``squashfs`` (default) so far                        |
