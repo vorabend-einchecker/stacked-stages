@@ -367,11 +367,13 @@ unmount (shutdown or ``umount.stst``):
    before the build, never part of a generation.
 ``.stst-commit-always``
    Commit at every unmount. It is committed itself and stays in effect
-   as long as it is in the generation; delete it and commit to end it.
+   until it is deleted.
 ``.stst-nocommit-once``
    No commit at the next unmount, also with ``commit=shutdown``.
 ``.stst-nocommit-always``
-   No commit at unmount, as long as it is in the generation.
+   No commit at unmount until it is deleted. The file itself needs a
+   commit, too, otherwise it is gone after the unmount: create it, then
+   ``stst commit <name>``.
 
 A commit request wins over a no-commit request. Without other changes,
 no new generation is built. Only files owned by root count; set

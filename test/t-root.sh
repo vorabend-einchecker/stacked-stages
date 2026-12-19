@@ -244,8 +244,8 @@ rtCheckpoint='RC_SVCNAME=stst-checkpoint RC_GOINGDOWN=YES sh -c "yesno() { [ \"\
 rtFresh
 echo gone >"$rtFake/etc/gone"
 echo old >"$rtFake/etc/changed"
-# Changed later with the same size and time: only a fold with content
-# comparison (stst commit --force, fold.checksum) takes them over.
+# Changed later with the same size and time, e.g. by a clock that went back
+# after a power loss: the fold has to take them over.
 echo 1111 >"$rtFake/etc/quiet"
 echo 1111 >"$rtFake/etc/loud"
 touch -d '2020-01-01 00:00:00' "$rtFake/etc/quiet" "$rtFake/etc/loud"
@@ -276,7 +276,7 @@ if rtBoot 'ro stst.root=store=plain,commit=manual'; then
 	assertEq '' "$(rtDeltas)" "fold: delta removed, no new checkpoint"
 	[ -e "$rtFake/.stst-tmp" ] && testFail "fold: /.stst-tmp left"
 	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "no checkpoint: service"
-	assertEq 1111 "$(cat "$rtFake/etc/quiet")" "fold: same size and time not taken over (quick check)"
+	assertEq 2222 "$(cat "$rtFake/etc/quiet")" "fold: same size and time"
 	grep -q 'Comparing file contents' "$rtRes/console" && testFail "fold: content comparison without --force"
 fi
 
@@ -400,6 +400,46 @@ if rtBoot 'stst.root=store=plain,commit=manual'; then
 	grep -q 'the forced checkpoint is empty' "$rtRes/script.out" || testFail "empty force: message"
 	assertEq '00001 ' "$(rtDeltas)" "empty force: delta written"
 fi
+
+# --- Signal files of the root stack --------------------------------------
+
+# rtShutdown <options> <change> <expected deltas> <description>: one
+# session with a change and a shutdown; /etc/stamp gets the change.
+rtShutdown() {
+	rtScript="$2; $rtCheckpoint"
+	rtBoot "stst.root=store=plain,$1" || return
+	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "$4: service"
+	assertEq "$3" "$(rtDeltas)" "$4: delta"
+}
+
+# Created in maintenance, i.e. in the root file system: -once acts once.
+rtFresh
+touch "$rtFake/.stst-nocommit-once"
+rtShutdown commit=shutdown 'echo 1 >/etc/stamp' '' "nocommit-once from maintenance"
+[ -e "$rtFake/.stst-nocommit-once" ] && testFail "nocommit-once from maintenance: still there"
+rtShutdown commit=shutdown 'echo 1 >/etc/stamp' '00001 ' "after nocommit-once"
+
+rtFresh
+touch "$rtFake/.stst-commit-once"
+rtShutdown commit=manual 'echo 1 >/etc/stamp' '00001 ' "commit-once from maintenance"
+[ -e "$rtFake/.stst-commit-once" ] && testFail "commit-once from maintenance: still there"
+rtShutdown commit=manual 'echo 2 >/etc/stamp' '' "after commit-once"
+mount -o remount,rw "$rtFake" && touch "$rtFake/.stst-commit-once"
+rtShutdown commit=manual : '' "commit-once without changes"
+
+# Created in the running system: -always stays in effect until removed.
+rtFresh
+rtShutdown commit=manual 'touch /.stst-commit-always; echo 1 >/etc/stamp' '00001 ' "commit-always"
+rtShutdown commit=manual 'echo 2 >/etc/stamp' '00001 ' "commit-always, second shutdown"
+[ -e "$rtFake/.stst-commit-always" ] || testFail "commit-always: not folded"
+rtShutdown commit=manual 'rm /.stst-commit-always; /src/sbin/stst commit /' '00001 ' "commit-always removed"
+rtShutdown commit=manual 'echo 3 >/etc/stamp' '' "after commit-always"
+assertEq 2 "$(cat "$rtFake/etc/stamp")" "commit-always: content"
+
+# nocommit-always suppresses also its own commit, unless requested.
+rtShutdown commit=shutdown 'touch /.stst-nocommit-always; /src/sbin/stst commit /' '00001 ' "nocommit-always, requested"
+rtShutdown commit=shutdown 'echo 4 >/etc/stamp' '' "nocommit-always"
+rtShutdown commit=shutdown 'echo 4 >/etc/stamp' '' "nocommit-always, second shutdown"
 
 # Hooks. A full upper truncates the dependency cache of OpenRC; the hook
 # removes it, also from the root file system (with the fold). The example

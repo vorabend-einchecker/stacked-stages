@@ -314,9 +314,10 @@ never part of a checkpoint and never folded:
 ``/.stst-tmp``
    working directory of the fold
 
-The exception are the signal files ``/.stst-commit-once``,
-``/.stst-commit-always``, ``/.stst-nocommit-once`` and
-``/.stst-nocommit-always`` (see `Committing the root`_).
+The exception are the signal files ``/.stst-commit-always`` and
+``/.stst-nocommit-always``: they are committed like other files. The
+``-once`` variants are used up at the next shutdown (see `Committing the
+root`_).
 
 
 Committing the root
@@ -508,20 +509,14 @@ Things to know:
   it does not fit; the changes of that session are then lost.
 * stst keeps no checksums of its own. Silent data corruption on the
   volume is a matter of the volume (RAID or similar).
-* ``-once`` signal files belong to the running session: create them
-  while the stack is active. Created in maintenance, they are part of the
-  root file system and are removed only by a checkpoint; a
-  ``/.stst-nocommit-once`` created there suppresses every checkpoint
-  until it is removed by hand.
-* ``rsync`` compares files by size and time. A file whose content
-  changed while size and time stayed the same (e.g. after ``cp -p`` or
-  ``touch -r``) is not transferred by the fold, unless the fold compares
-  contents. ``fold.checksum`` in ``stst.root=`` decides: ``auto``
-  (default) compares contents after ``stst commit / --force``, ``on`` at
-  every fold (reads the whole root file system), ``off`` never. So if
-  you change contents on purpose without changing size and time, commit
-  with ``stst commit / --force``; this is the only way to get such a
-  change into the root file system, by design.
+* Signal files may also be created in maintenance. They then act from the
+  next shutdown of the stacked system on, ``-once`` files only there.
+* The fold compares the contents of all files in the checkpoints. A change
+  that leaves size and time as they were is folded, too, e.g. after
+  ``cp -p`` or if the clock went back after a power loss.
+  ``fold.checksum`` in ``stst.root=`` only decides whether the fold reads
+  the rest of the root file system as well: ``auto`` (default) after
+  ``stst commit / --force``, ``on`` at every fold, ``off`` never.
 
 Security considerations
 -----------------------
@@ -529,34 +524,9 @@ Security considerations
 stst hardens against power loss, not against an attacker with root
 rights: root can always remount the lower layer read-write. Checking the
 integrity of the root file system is a job for other tools (signatures,
-dm-verity, IMA, AIDE and the like). The quick check of ``rsync`` has
-three sides for an attacker. They are described openly, as effects and
-counter-measures; security by obscurity is no security.
+dm-verity, IMA, AIDE and the like).
 
-Partly locked out
-   A change in the running system with the same size and time lives in
-   the upper layer. Without a checkpoint it is gone after the reboot;
-   with one, the fold does not take it over. This is incidental, not a
-   promise: a change that also changes the time is committed like any
-   other, and until the fold it is part of the checkpoint (visible again
-   when a failed fold stacks it).
-Hidden
-   A manipulation already in the root file system (written in
-   maintenance, with ``stst=off``, through ``/.stst-mnt/lower`` or
-   offline) with the same size and time stays invisible to the fold: a
-   later legitimate checkpoint with the same file and the same size and
-   time does not overwrite it. ``fold.checksum=on`` or ``stst commit /
-   --force`` help, but only for files a checkpoint contains.
-Traces wiped
-   Many attacks take detours. A manipulation with the same size and time,
-   for example of a program that grants privileges, can give an attacker
-   the rights to reach his actual goals in the running system. Those
-   further changes need no hiding; with ``commit=shutdown`` they are
-   committed as usual. The manipulation itself is taken back by the next
-   regular boot, because the fold does not take it over. Afterwards the
-   root file system shows the result, but no longer the way to it.
-   Counter-measures: integrity checks must cover the running system, not
-   only the root file system after a reboot. ``fold.checksum=on`` takes
-   the manipulation into the root file system, so it stays detectable
-   instead of being wiped. Until the fold, it is also part of the
-   checkpoint.
+The fold commits every change in the running system, also one that hides
+behind an unchanged size and time. A manipulation made directly in the root
+file system (in maintenance, with ``stst=off`` or offline) is overwritten
+only if a checkpoint contains the same file.

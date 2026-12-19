@@ -130,9 +130,10 @@ rootInactive() {
 
 # --- Deltas: fold at boot, checkpoint at shutdown -----------------------
 
-# Signal files are user data of the stack root; all other names /.stst-*
-# belong to stst and never go into a delta.
-rootSignalNames='.stst-commit-once .stst-commit-always .stst-nocommit-once .stst-nocommit-always'
+# The -always signal files are user data of the stack root; all other names
+# /.stst-* belong to stst or to one session (-once) and never go into a
+# delta. deltaRsyncRun has the same list.
+rootSignalNames='.stst-commit-always .stst-nocommit-always'
 
 # rootDeltas <dir>: complete deltas in <dir>, oldest first.
 rootDeltas() {
@@ -274,11 +275,18 @@ rootFoldTo=
 rootFoldBegun=
 # /proc is excluded: rsync would copy the attributes of the mounted one.
 rootFoldRun() {
+	local d
 	rootFoldBegun=1
 	if [ -n "$rootFoldSum" ]; then
 		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc --checksum
 	else
-		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc
+		set --
+		for d in $(rootDeltas /); do
+			set -- "$@" "$rootMnt/${d##*/}"
+		done
+		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc &&
+			deltaFoldFiles "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" \
+				"$rootMnt/view" "$@"
 	fi || return 1
 	faultPoint foldDone
 	if [ "${STST_FAULT_FAIL:-}" = fold ]; then
@@ -414,6 +422,24 @@ rootForceFsckWrite() {
 	return $rc
 }
 
+# rootSignalsRemoveOnce: like stackSignalsRemoveOnce, also for files created
+# in maintenance. They are in the root file system, and no delta removes
+# them there.
+rootSignalsRemoveOnce() {
+	stackSignalsRemoveOnce
+	[ -e "$stackLower/.stst-commit-once" ] || [ -e "$stackLower/.stst-nocommit-once" ] ||
+		return 0
+	rootStep "Removing used signal files from the root file system" rootSignalsRemoveLower
+}
+rootSignalsRemoveLower() {
+	local rc
+	mount -n -o remount,rw "$stackLower" || return 1
+	rm -f "$stackLower/.stst-commit-once" "$stackLower/.stst-nocommit-once" && sync
+	rc=$?
+	mount -n -o remount,ro "$stackLower" || rc=1
+	return $rc
+}
+
 rootCheckpointSteps() {
 	local upper seq part rc force
 	upper=$stackUpperPath/upper
@@ -443,12 +469,12 @@ rootCheckpointSteps() {
 	*)
 		if ! stackWantsCommit; then
 			einfo "No checkpoint (commit=${STST_COMMIT:-$ststDef_commit})"
-			stackSignalsRemoveOnce
+			rootSignalsRemoveOnce
 			return 0
 		fi
 		;;
 	esac
-	stackSignalsRemoveOnce
+	rootSignalsRemoveOnce
 	# Before the check for changes: a hook may create or remove files.
 	if ! stackHooks preCheckpoint; then
 		eerror "No checkpoint: any changes since the last boot are lost"

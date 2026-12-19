@@ -1114,7 +1114,9 @@ Aushängen ausgewertet, also beim Shutdown oder mit ``umount.stst``:
 ``.stst-nocommit-once``
    Kein Commit beim nächsten Aushängen, auch bei ``commit=shutdown``.
 ``.stst-nocommit-always``
-   Kein Commit beim Aushängen, solange sie in der Generation steckt.
+   Kein Commit beim Aushängen, solange sie in der Generation steckt. Sie
+   unterdrückt auch ihren eigenen Commit; dauerhaft wird sie nur mit einem
+   ausdrücklichen ``stst commit``.
 
 Regeln:
 
@@ -1522,8 +1524,10 @@ Namensraum
       Zwischendateien von ``rsync`` beim Fold (``--temp-dir``), im selben
       Mount wie das Ziel, damit ``rename`` ersetzt.
 
-   Die Signaldateien ``/.stst-commit-once`` usw. liegen ebenfalls in
-   diesem Namensraum, werden aber wie bei allen Stapeln behandelt.
+   Ausnahme sind die Signaldateien ``/.stst-commit-always`` und
+   ``/.stst-nocommit-always``: Sie kommen ins Delta und werden gefaltet,
+   auch ihr Löschen. Die ``-once``-Varianten entfernt der Checkpoint, auch
+   aus der unteren Schicht, falls sie in der Wartung angelegt wurden.
 
 Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
    #. Zeitpunkt: nach ``killprocs`` und ``savecache``, vor ``mount-ro``.
@@ -1590,7 +1594,9 @@ Fold (in ``stst-init``)
 
          chroot /.stst-mnt/view \
          rsync --fsync -aHAXx --numeric-ids --delete --force \
-               --temp-dir=/.stst-mnt/.stst-tmp --exclude='/.stst-*' \
+               --temp-dir=/.stst-mnt/.stst-tmp \
+               --include='/.stst-commit-always' \
+               --include='/.stst-nocommit-always' --exclude='/.stst-*' \
                --exclude=/proc / /.stst-mnt/
 
       ``--fsync`` (ab rsync 3.2.4): Jede Datei liegt auf dem Medium, bevor
@@ -1633,21 +1639,25 @@ Fold (in ``stst-init``)
    nächsten Boot zu einem neuen Durchgang, der dort weitermacht, wo Baum
    und Sicht noch abweichen.
 
-   Schnellprüfung: ``rsync`` vergleicht Dateien nach Größe und Zeit. Eine
-   Datei, deren Inhalt sich bei gleicher Größe und gleicher Zeit geändert
-   hat (etwa nach ``cp -p`` oder ``touch -r``), wird nicht übertragen.
-   Option ``fold.checksum``:
+   Zweiter Durchgang (``deltaFoldFiles``): ``rsync`` vergleicht Dateien
+   nach Größe und Zeit. Eine Datei, deren Inhalt sich bei gleicher Größe
+   und gleicher Zeit geändert hat, würde übersehen und mit dem Delta
+   gelöscht. Das kommt vor: SquashFS speichert nur ganze Sekunden, und auf
+   Geräten ohne Uhr springt die Zeit nach einem Stromausfall zurück.
+   Deshalb vergleicht ein zweiter Lauf die Inhalte (``--checksum``), aber nur
+   für die Dateien in den Deltas (``--files-from``). Alle anderen zeigt die
+   Sicht ohnehin aus ``w``; dort gibt es nichts zu übertragen. Dateien, die
+   ein späteres Delta verdeckt, fallen vorher aus der Liste.
+
+   Option ``fold.checksum``: den ersten Durchgang mit Inhaltsvergleich über
+   das ganze Root führen. Das überträgt nicht mehr als der zweite
+   Durchgang, liest aber alle Daten einmal.
 
    ``auto`` (Default)
-      Inhaltsvergleich (``--checksum``) nur, wenn ein wartendes Delta die
-      Markierung ``.checksum`` trägt, also von ``stst commit / --force``
-      kommt. Das ist der einzige Weg, eine Datei, deren Inhalt sich bei
-      gleicher Größe und Zeit geändert hat, ins Root zu bringen; das ist
-      gewollt. Signaldateien lösen keinen Inhaltsvergleich aus.
+      Nur, wenn ein wartendes Delta die Markierung ``.checksum`` trägt, also
+      von ``stst commit / --force`` kommt.
    ``on``
-      Bei jedem Fold. Liest das ganze Root auf beiden Seiten. Das ist auch
-      die dauerhafte Form; eine eigene Signaldatei dafür gibt es nicht, sie
-      wäre eine zweite Quelle für dieselbe Einstellung.
+      Bei jedem Fold.
    ``off``
       Nie, auch nicht nach ``--force``.
 
@@ -1658,8 +1668,6 @@ Fold (in ``stst-init``)
    Änderungen. ``force`` wird nie auf ``once`` herabgestuft. Fehlt
    ``stst-checkpoint`` im Shutdown-Runlevel, warnt ``stst commit``.
    ``stst info /`` zeigt die Anmeldung (``requested``).
-
-   Siehe auch „Sicherheitsbetrachtung zur Schnellprüfung“ weiter unten.
 
    Umsetzung: ``deltaFold`` in ``lib/stst/delta.sh``, Ablauf in
    ``rootFold`` (``lib/stst/root.sh``). Benötigt ``rsync``,
@@ -1739,49 +1747,11 @@ Begründung der Vorgaben
      Einige Minuten Bootzeit sind im Verhältnis zu Tagen oder Monaten
      Laufzeit unerheblich und kein Diskussionsthema für den Admin.
 
-Sicherheitsbetrachtung zur Schnellprüfung
-   Wer Dateiinhalte ändert, ohne Größe oder Zeit zu ändern, hat entweder
-   gute Gründe oder ist ein Angreifer. Der erste kann mit ``stst commit /
-   --force`` einen Commit mit Inhaltsvergleich erzwingen
-   (``fold.checksum=auto``). Für einen Angreifer hat die Schnellprüfung
-   drei Seiten. Die Analyse steht hier offen: Sicherheit durch
-   Verschweigen ist keine; beschrieben werden Wirkungen und Gegenmittel,
-   keine Anleitung.
-
-   Teilweise ausgesperrt
-      Ändert er im laufenden System eine Datei bei gleicher Größe und
-      Zeit, liegt die Änderung im Upper. Ohne Checkpoint ist sie nach dem
-      Neustart weg. Mit Checkpoint landet sie im Delta, aber der Fold mit
-      Schnellprüfung übernimmt sie nicht; nach dem Neustart steht im Root
-      wieder der alte Inhalt. Das ist kein Schutz, den stst zusagt: Ändert
-      er auch die Zeit, wird die Änderung wie jede andere übernommen. Bis
-      zum Fold steht sie im Delta, und nach einem gescheiterten Fold ist
-      sie über das gestapelte Delta sichtbar.
-   Versteckt
-      Eine Manipulation, die schon im Root-Dateisystem steht (geschrieben
-      im Wartungsmodus, mit ``stst=off``, über ``/.stst-mnt/lower`` oder
-      offline), bleibt bei gleicher Größe und Zeit für den Fold
-      unsichtbar. Ein späteres, legitimes Delta mit derselben Datei bei
-      gleicher Größe und Zeit (etwa aus einer Sicherung mit ``cp -p``)
-      überschreibt sie nicht. Ein Vergleich nach Metadaten deckt sie nicht
-      auf. Abhilfe innerhalb von stst: ``fold.checksum=on`` oder
-      ``stst commit / --force``; beides vergleicht aber nur gegen das, was
-      ein Delta enthält.
-   Spuren verwischt
-      Viele Angriffe laufen über Umwege. Eine Manipulation bei gleicher
-      Größe und Zeit, etwa an einem Programm, das Rechte verleiht, kann
-      einem Angreifer im laufenden System die Rechte verschaffen, mit
-      denen er seine eigentlichen Ziele erreicht. Diese weiteren
-      Änderungen braucht er nicht zu verbergen; sie werden mit
-      ``commit=shutdown`` regulär übernommen. Die Manipulation selbst
-      nimmt der nächste reguläre Boot zurück, weil der Fold sie nicht
-      übernimmt. Danach steht im Root nur noch das Ergebnis, der Weg dorthin
-      ist verschwunden, und der Angreifer kann sich hinter diesem Verhalten
-      verstecken. Gegenmittel: Prüfungen der Integrität müssen das laufende
-      System erfassen, nicht nur das Root nach einem Neustart; ein
-      Inhaltsvergleich (``fold.checksum=on``) übernimmt die Manipulation
-      ins Root und lässt sie damit nachweisbar bleiben, statt sie zu
-      tilgen. Bis zum Fold steht sie außerdem im Delta.
+Sicherheitsbetrachtung
+   Der Fold übernimmt jede Änderung des laufenden Systems, auch eine bei
+   gleicher Größe und Zeit. Sie bleibt damit nachweisbar. Eine Manipulation
+   direkt im Root-Dateisystem (Wartung, ``stst=off``, offline) überschreibt
+   er nur, wenn ein Delta dieselbe Datei enthält.
 
    stst härtet gegen Stromausfall, nicht gegen Angreifer mit
    root-Rechten: root kann die untere Schicht jederzeit beschreibbar
