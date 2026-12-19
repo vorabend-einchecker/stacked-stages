@@ -104,7 +104,7 @@ sed -i 1d "$RT_CODES"
 exit "$rc"
 FS
 chmod 0755 "$rtDir/sbin/fsck.testfs"
-# shellcheck disable=SC2034,SC2317
+# shellcheck disable=SC2034,SC2317,SC2329
 rtFsck() {
 	(
 		RT_LOG=$rtDir/fsck.log
