@@ -9,9 +9,11 @@ DESTDIR ?=
 LIBDIR ?= $(PREFIX)/lib/stst
 SBINDIR ?= /sbin
 INITDIR ?= /etc/init.d
+HOOKDIR ?= /etc/stst/hooks
 
 LIBFILES = $(wildcard lib/stst/*.sh)
 PLUGINDIRS = store upper ptr fsck
+HOOKDIRS = preCommit preCheckpoint
 
 install:
 	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(SBINDIR) $(DESTDIR)$(INITDIR)
@@ -39,6 +41,11 @@ install:
 	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
 		openrc/stst-fsck.initd >$(DESTDIR)$(INITDIR)/stst-fsck
 	chmod 0755 $(DESTDIR)$(INITDIR)/stst-fsck
+	for d in $(HOOKDIRS); do \
+		install -d $(DESTDIR)$(HOOKDIR)/$$d && \
+		install -m 0644 hooks/$$d/README.rst $(DESTDIR)$(HOOKDIR)/$$d/ || exit 1 ; \
+	done
+	install -m 0755 hooks/preCheckpoint/50-openrc-deptree $(DESTDIR)$(HOOKDIR)/preCheckpoint/
 
 test:
 	sh test/run.sh

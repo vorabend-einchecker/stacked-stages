@@ -1031,6 +1031,16 @@ Kernel-Kommandozeile (Root-Stapel)
 Hooks
 -----
 
+Stand: Umgesetzt sind Datei-Hooks für ``preCommit`` und (nur am
+Root-Stapel) ``preCheckpoint``, mit ``STST_HOOK``, ``STST_NAME``,
+``STST_SOURCE``, ``STST_TARGET`` und ``STST_OPTIONS`` in der Umgebung. Der
+Rest dieses Abschnitts ist Entwurf. Die Hooks laufen vor der Prüfung auf
+Änderungen, also auch bei leerem Upper: Sie dürfen Dateien anlegen oder
+löschen und damit selbst einen Commit auslösen.
+
+Sonderfälle einzelner Systeme gehören in Hooks, nicht in den Kern: Er
+bleibt so klein genug für ein Review.
+
 Hooks erweitern den Ablauf an festen Punkten. Es gibt zwei Formen, die
 nacheinander laufen:
 
@@ -2164,7 +2174,7 @@ Mehrstufige Stapel
 Integration
 -----------
 
-* ``uhelper``, Hooks.
+* ``uhelper``, übrige Hooks.
 * Upper ``persist`` und ``zram``, Store ``erofs``.
 * Initramfs-Hook-Modus (initramfs-tools, dracut, Alpine).
 * Fold zwischen Delta-Schichten (Stapel mit mehr als drei Stufen).

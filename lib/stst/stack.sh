@@ -440,6 +440,33 @@ stackWantsCommit() {
 	[ "${STST_COMMIT:-$ststDef_commit}" = shutdown ]
 }
 
+# stackHooks <hook>: run the executable files in <hookdir>/<hook>/, sorted
+# by name. Names with other characters than letters, digits, "-" and "_" are
+# skipped, like run-parts does (backups, files of package managers). A hook
+# that fails ends the series with exit code 1.
+stackHooks() {
+	local dir file
+	dir=${STST_HOOKDIR:-$ststDef_hookdir}/$1
+	for file in "$dir"/*; do
+		case ${file##*/} in
+		*[!A-Za-z0-9_-]*) continue ;;
+		esac
+		if [ ! -f "$file" ] || [ ! -x "$file" ]; then
+			continue
+		fi
+		einfo "Hook $1/${file##*/}"
+		(
+			STST_HOOK=$1
+			export STST_HOOK STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS
+			exec "$file"
+		) </dev/null || {
+			eerror "Hook $1/${file##*/} failed"
+			return 1
+		}
+	done
+	return 0
+}
+
 # stackCommitView [force]
 #
 # Commits the merged view of the mounted stack. Refuses if the stack is in
@@ -462,6 +489,11 @@ stackCommitView() {
 	! stackBusy
 	eend $? "$stackTarget is in use, refusing to commit" || return 1
 	stackSignalsRemoveOnce
+	# Before the check for changes: a hook may create or remove files.
+	if ! stackHooks preCommit; then
+		eerror "Nothing committed"
+		return 1
+	fi
 	if [ "${1:-}" != force ] && upperCall isEmpty; then
 		einfo "No changes in the upper stage, skipping commit"
 		return 0
