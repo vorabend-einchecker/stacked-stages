@@ -202,6 +202,17 @@ if rtBoot 'ro stst.root=store=plain'; then
 	grep -q 'Comparing file contents' "$rtRes/console" && testFail "fold: content comparison without --force"
 fi
 
+# Leftovers of a checkpoint interrupted by a power loss, without any delta.
+rtScript=
+for rtLeft in part checksum; do
+	mount -o remount,rw "$rtFake" && echo left >"$rtFake/.stst-delta.00003.$rtLeft"
+	if rtBoot 'ro stst.root=store=plain'; then
+		rtConsole 'Removing the leftovers' "leftover .$rtLeft"
+		assertEq '' "$(cd "$rtFake" && ls -d .stst-delta.* 2>/dev/null)" "leftover .$rtLeft removed"
+		assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "leftover .$rtLeft: then the stack"
+	fi
+done
+
 # If localmount has unmounted the upper at shutdown, the checkpoint reports
 # it instead of writing an empty delta.
 rtScript="echo x >/etc/x; umount -l /.stst-mnt/rw; $rtCheckpoint"

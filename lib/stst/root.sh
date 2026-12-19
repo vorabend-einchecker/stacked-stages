@@ -289,12 +289,18 @@ rootFoldRun() {
 # rootFold <fold.checksum>: fold all pending deltas into the root file
 # system in one pass, before the stack is assembled. Leaves / in its
 # original ro/rw state. Exit code 1 if the fold failed; the deltas stay.
+# rootFoldPending: deltas to fold, or leftovers of an interrupted
+# checkpoint or fold to remove.
+rootFoldPending() {
+	local f
+	for f in /.stst-tmp /.stst-delta.*; do
+		[ -e "$f" ] && return 0
+	done
+	return 1
+}
 rootFold() {
 	local d m wasRw rc
-	if [ -z "$(rootDeltas /)" ] && [ ! -d /.stst-tmp ] &&
-		! ls /.stst-delta.*.part >/dev/null 2>&1; then
-		return 0
-	fi
+	rootFoldPending || return 0
 	wasRw=
 	rootIsRw / && wasRw=1
 	if [ -z "$wasRw" ]; then
@@ -331,8 +337,14 @@ rootFold() {
 		fi
 	fi
 	sync
+	# After a successful fold, rootRestart does this.
+	rootFoldRo=
 	if [ -z "$wasRw" ]; then
-		mount -n -o remount,ro / || ewarn "Cannot remount the root file system read-only"
+		if [ $rc -eq 0 ]; then
+			rootFoldRo=1
+		else
+			mount -n -o remount,ro / || ewarn "Cannot remount the root file system read-only"
+		fi
 	fi
 	if [ $rc -ne 0 ]; then
 		rootLog "fold failed, pending: $(rootDeltas / | tr '\n' ' ')"
@@ -446,6 +458,7 @@ rootMovedParts=
 rootRunMounted=
 # Fold with content comparison (rsync --checksum).
 rootFoldSum=
+rootFoldRo=
 # Deltas stacked as lower layers after a failed fold: mount points below
 # the assembly area, newest first.
 rootDeltaLayers=
@@ -657,6 +670,31 @@ rootConsole() {
 	exec 0<>"$1/console" 1>&0 2>&0
 }
 
+# rootRestart [<arguments>...]: after a successful fold, start stst-init
+# again, with the new programs.
+#
+# If the fold has replaced the shell or its libraries (an update of busybox
+# or musl), this process still runs the old, deleted files. As long as they
+# are in use, the kernel refuses to remount the root file system read-only
+# ("Resource busy"), and the stack could not be assembled. There is nothing
+# left to fold, so this happens only once.
+rootRestart() {
+	if [ "$$" != 1 ] || [ ! -x "$0" ] || [ -n "$(rootDeltas /)" ]; then
+		rootFoldRestoreRo "$rootFoldRo"
+		return 0
+	fi
+	[ -n "$procOwn" ] && umount /proc
+	STST_FOLD_RO=$rootFoldRo
+	export STST_FOLD_RO
+	exec "$0" "$@"
+}
+
+# rootFoldRestoreRo <flag>: read-only again, if it was before the fold.
+rootFoldRestoreRo() {
+	[ -z "$1" ] || mount -n -o remount,ro / ||
+		ewarn "Cannot remount the root file system read-only"
+}
+
 # rootFail <onerror> <init> [<arguments>...]: after a failed assembly.
 rootFail() {
 	local onerror init
@@ -690,6 +728,11 @@ rootMain() {
 		mount -n -t proc proc /proc && procOwn=1
 	fi
 	coreMsgInit
+	# Started again by rootRestart.
+	if [ -n "${STST_FOLD_RO+x}" ]; then
+		rootFoldRestoreRo "$STST_FOLD_RO"
+		unset STST_FOLD_RO
+	fi
 	init=$(rootParam stst.init) || init=$(rootParam originit) || init=/sbin/init
 
 	if [ "$$" != 1 ] && [ "${STST_INIT_NOT_PID1:-}" != 1 ]; then
@@ -705,16 +748,23 @@ rootMain() {
 	fi
 
 	opts=$(rootParam stst.root)
-	if [ -n "$(rootDeltas /)" ] || [ -d /.stst-tmp ]; then
+	if rootFoldPending; then
 		# Invalid options are reported by the assembly; the fold then
 		# takes the default.
 		sum=auto
 		if rootConfig "$opts" >/dev/null 2>&1; then
 			sum=$(coreOptValue fold.checksum)
 		fi
-		einfo "Folding pending deltas into the root file system"
+		if [ -n "$(rootDeltas /)" ]; then
+			einfo "Folding pending deltas into the root file system"
+		else
+			einfo "Removing the leftovers of an interrupted checkpoint or fold"
+		fi
 		eindent
-		rootFold "$sum"
+		if rootFold "$sum"; then
+			eoutdent
+			rootRestart "$@"
+		fi
 		eoutdent
 	fi
 

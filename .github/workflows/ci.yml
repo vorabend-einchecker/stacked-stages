@@ -16,10 +16,10 @@ jobs:
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck devscripts
       - name: shellcheck
-        run: shellcheck sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
+        run: shellcheck sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh test/power/*.sh
       # Without -p: Debian policy mode, allows "local" (project decision).
       - name: checkbashisms
-        run: checkbashisms -f sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh
+        run: checkbashisms -f sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh test/power/*.sh
 
   test:
     runs-on: ubuntu-latest
@@ -53,3 +53,25 @@ jobs:
           docker run --rm --privileged -v "$PWD:/src:ro" -w /src alpine:${{ matrix.alpine }} \
             sh -c 'apk add --no-cache squashfs-tools attr rsync >/dev/null &&
               busybox | head -1 && STST_SHELL="busybox ash" sh test/run.sh'
+
+  # Power failures during checkpoint and fold of the root stack, see
+  # test/power/README.rst.
+  power-loss:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [f2fs, ext4]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 f2fs-tools e2fsprogs
+      - name: Build the virtual machine
+        run: |
+          mkdir /tmp/pw
+          docker run --rm -v "$PWD:/src:ro" -v /tmp/pw:/out alpine:latest /src/test/power/build.sh /src /out
+      - name: Power failures (${{ matrix.fs }})
+        run: sudo python3 test/power/powerloss.py /tmp/pw --fs ${{ matrix.fs }} --cuts 25
+      - name: Consoles of failed cases
+        if: failure()
+        run: sudo sh -c 'tail -n 60 /tmp/pw/*.log'

@@ -1565,10 +1565,18 @@ Fold (in ``stst-init``)
    #. ``rsync`` von ``view`` nach ``w``, alle Deltas in einem Durchgang::
 
          chroot /.stst-mnt/view \
-         rsync -aHAXx --numeric-ids --delete --force \
+         rsync --fsync -aHAXx --numeric-ids --delete --force \
                --temp-dir=/.stst-mnt/.stst-tmp --exclude='/.stst-*' \
                --exclude=/proc / /.stst-mnt/
 
+      ``--fsync`` (ab rsync 3.2.4): Jede Datei liegt auf dem Medium, bevor
+      sie an ihren Platz umbenannt wird. Ohne das kann ein Stromausfall
+      Dateien mit richtigem Namen, richtiger Größe und Zeit, aber ohne
+      Inhalt hinterlassen. Mit f2fs in der Simulation nachgewiesen: Waren
+      ``musl`` oder ``busybox`` betroffen, startete das System nicht mehr;
+      bei anderen Dateien hielt die Schnellprüfung des nächsten Folds sie
+      für fertig, und das Delta mit dem guten Inhalt wurde gelöscht. Ein
+      älteres ``rsync`` führt zu einer Warnung.
       ``-aHAX``: alles, mit harten Links, ACLs und Xattrs (OverlayFS
       verbirgt seine eigenen ``trusted.overlay.*`` in der Sicht).
       ``--numeric-ids``: Eigentümer als Zahlen. ``--delete --force``:
@@ -1579,7 +1587,12 @@ Fold (in ``stst-init``)
       desselben Dateisystems scheitert. ``-x`` ist eine Absicherung; Sicht
       und Ziel haben keine Untermounts. ``/.stst-*`` bleibt unberührt.
    #. ``sync``, alles aushängen, die Deltas löschen, ``sync``.
-   #. Die Wurzel wieder in ihren ursprünglichen Zustand (``ro``/``rw``).
+   #. ``stst-init`` startet sich selbst neu (``rootRestart``) und setzt die
+      Wurzel dann wieder in ihren ursprünglichen Zustand (``ro``/``rw``).
+      Hat der Fold ``busybox`` oder ``musl`` ersetzt, läuft Prozess 1 noch
+      mit den gelöschten Dateien, und der Kernel verweigert ``remount,ro``
+      (``EBUSY``); der Stapel ließe sich nicht aufbauen. Es wartet dann kein
+      Delta mehr, also geschieht das nur einmal.
 
    Die untere Schicht wird hier unter einem gemounteten Overlay verändert.
    Das ist tragfähig, weil ``rsync`` in ``w`` nur Einträge ändert, die die
@@ -1691,6 +1704,12 @@ Begründung der Vorgaben
      nicht selbst implementieren: Das System läuft noch nicht, es sind
      sicher nicht mehrere Benutzer aktiv. Wir haben die volle Kontrolle,
      und auch hier gilt: klein ist schön.
+   * ``commit=shutdown`` ist dabei kein Gegensatz zur Schonung des
+     Flash-Speichers: Alle Schreibvorgänge gehen in den RAM, und erst ein
+     geordneter Neustart schreibt sie gesammelt. Auf lange laufenden
+     Systemen ist dieser Neustart ein Wartungsvorfall und eine bewusste
+     Wahl des Admins. Beide Werte sind gleichwertige Betriebsarten; die
+     Benutzerdokumentation stellt sie ohne Empfehlung nebeneinander.
    * Die Systeme sind für lange Laufzeiten ausgelegt; sonst wäre ein
      Stromausfall nicht wahrscheinlicher als ein geordneter Neustart.
      Einige Minuten Bootzeit sind im Verhältnis zu Tagen oder Monaten
@@ -1750,7 +1769,8 @@ Absturz während des Checkpoints oder Folds:
 +-------------------------------------+-------------------------------------+-------------------------------------------------+
 | Absturz während                     | Zustand                             | Verhalten beim nächsten Boot                    |
 +=====================================+=====================================+=================================================+
-| Checkpoint, vor ``rename``          | ``.part`` unvollständig             | ``.part`` wird entfernt; Sitzung ohne Commit    |
+| Checkpoint, vor ``rename``          | ``.part`` unvollständig             | ``.part`` wird entfernt, auch wenn kein Delta   |
+|                                     |                                     | wartet; Sitzung ohne Commit                     |
 +-------------------------------------+-------------------------------------+-------------------------------------------------+
 | Checkpoint, nach ``rename``         | Delta vollständig, untere Schicht   | Fold wie geplant                                |
 |                                     | evtl. noch ``rw``                   |                                                 |
@@ -1980,8 +2000,12 @@ Teststrategie
 * Fehlerinjektion: Umgebungsvariable ``STST_FAULT=<schritt>`` bricht an
   benannten Stellen der Transaktion hart ab. Jede Zeile der
   Absturzanalyse wird so als Testfall abgebildet.
-* Simulierter Stromausfall in QEMU: ``echo b > /proc/sysrq-trigger``
-  startet sofort neu, ohne ``sync``.
+* Simulierter Stromausfall in QEMU (``test/power/``, auch in der CI, f2fs
+  und ext4): Ein aufzeichnender NBD-Server liefert Abbilder für beliebige
+  Zeitpunkte in Checkpoint und Fold. Nach dem letzten Flush geschriebene
+  Blöcke gehen ganz, teilweise oder gar nicht verloren. ``echo b >
+  /proc/sysrq-trigger`` oder das Beenden der VM wären zu milde: Alles
+  Geschriebene bliebe erhalten.
 * Reale Tests auf dem RPi mit Stromtrennung.
 
 
@@ -2163,9 +2187,9 @@ Offene Punkte und zu verifizierende Annahmen
   in der Sicht, aus der ``rsync`` liest.
 * Geklärt am RPi: ``localmount`` hängt beim Herunterfahren
   ``/.stst-mnt/lower`` und ``/.stst-mnt/rw`` ohne ``EBUSY`` aus, also ohne
-  ``fuser -k``. Für den Checkpoint muss ``/.stst-mnt`` trotzdem über
-  ``no_umounts`` ausgenommen werden, sonst ist der Upper nicht mehr
-  erreichbar.
+  ``fuser -k``. Für den Checkpoint müssen sie gemountet bleiben; dafür
+  sorgt ``need localmount`` in ``stst-checkpoint`` (siehe `Dienste im
+  Shutdown-Runlevel`_).
 * busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
   der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
   weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper
