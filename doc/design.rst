@@ -787,11 +787,11 @@ Umziehen und verweigern
 Shutdown vor ``localmount``
    ``localmount`` hängt beim Herunterfahren alle Dateisysteme aus und
    beendet dabei per ``fuser -k`` alle Prozesse, die sie benutzen (laut
-   OpenRC-Quelltext, ``do_unmount``). Ein Commit muss also vorher laufen,
-   wenn die Dienste des Default-Runlevels schon gestoppt sind, Logins aber
-   noch leben können. Ist der Baum dann noch belegt, wird der Commit
-   verweigert und gemeldet. Der spätere Root-Commit braucht einen anderen
-   Zeitpunkt (nach ``killprocs``, vor ``mount-ro``).
+   OpenRC-Quelltext, ``do_unmount``). Ein Commit muss also vorher laufen.
+   ``stst-shutdown`` und ``stst-checkpoint`` halten ``localmount`` deshalb
+   aktiv und laufen nach ``killprocs`` (siehe `Dienste im
+   Shutdown-Runlevel`_). ``localmount`` benutzt ``fuser -m`` und übersieht
+   auf OverlayFS offene Dateien ebenso (siehe oben).
 
 Eingefrorener Upper (spätere Ausbaustufe)
    ``mount -o remount,ro`` des Overlays, danach Commit aus der nun
@@ -1338,7 +1338,10 @@ sich darüber nicht ausdrücken. Auch ``mount -o remount`` erreicht
 ``mount.stst`` nicht: ``mount`` sucht den Helper nach dem Typ im
 ``mountinfo``, also ``mount.overlay`` (mit util-linux 2.39 geprüft).
 Mit util-linux kann ``uhelper=stst`` dafür sorgen, dass ``umount`` den
-Helper aufruft; das ist Komfort, nicht Basis.
+Helper aufruft; das ist Komfort, nicht Basis. Nur ``umount`` aus util-linux
+wertet ``uhelper=`` aus, und der Eintrag in ``/run/mount/utab`` entsteht nur,
+wenn auch ``mount`` aus util-linux gemountet hat. Busybox ruft beim
+Aushängen nie einen Helper auf; dort bleibt ``stst-shutdown`` die Grundlage.
 
 OpenRC-Services
 ---------------
@@ -2137,6 +2140,8 @@ Repository-Struktur
            ptr/file.sh
            delta.sh              Deltas: Checkpoint (SquashFS), Fold per rsync
            root.sh               stst-init, Fold beim Boot, Checkpoint des Root-Stapels
+           fsck.sh, fsck/        Prüfung des Root-Dateisystems vor dem Aufbau
+       hooks/                    mitgelieferte Hooks, README.rst je Verzeichnis
        boot/
            initramfs-tools/      init-bottom-Hook
            dracut/               pre-pivot-Modul
@@ -2147,6 +2152,7 @@ Repository-Struktur
            stst.initd
            stst-shutdown.initd
            stst-checkpoint.initd
+           stst-fsck.initd
            stst-validate.initd
        examples/
            conf.d/stst.kernel-src
@@ -2352,6 +2358,124 @@ andere Dateisysteme gemountet sind.
 
 Offene Punkte und zu verifizierende Annahmen
 ============================================
+
+Belegungsprüfung als Plugin
+---------------------------
+
+Idee des Architekten, nicht entschieden: den Belegungstest als Strategie in
+ein Plugin auslagern. Anlass sind zwei Folgen der jetzigen Reihenfolge:
+
+* ``preCommit`` läuft, bevor sich zeigt, ob der Stapel belegt ist. Nach
+  einem Abbruch bleiben die Änderungen des Hooks im Stapel.
+* Sind Untermounts schon ausgehängt und der Stapel selbst ist belegt,
+  bleiben sie ausgehängt.
+
+Befunde:
+
+* ``umount`` sagt nur, *dass* ein Mount belegt ist, und erst beim Aushängen.
+  Es muss das letzte Wort behalten: Jede Suche davor hat eine Lücke bis zum
+  Aushängen.
+* Eine genaue Suche ist möglich. ``/proc/<PID>/fdinfo/<FD>`` nennt die
+  Mount-ID (``mnt_id``), die mit dem ersten Feld in ``mountinfo``
+  übereinstimmt; für ``cwd``, ``root``, ``exe`` und ``maps`` genügt der Pfad.
+  Ein Prototyp unter busybox ash fand offene Dateien, Arbeitsverzeichnisse
+  und laufende Programme auf OverlayFS, und bei einem Bind-Mount nur dessen
+  eigene Benutzer (0,16 s bei rund 70 Prozessen).
+* ``fuser -m`` (psmisc) taugt nur mit ``xino=on``, bei Bind-Mounts nicht.
+
+Empfehlung zur Diskussion: nicht das Verfahren mit der Hilfsstelle auslagern
+(es ist zugleich Prüfung, Einfrieren und Wahl der Sicht), sondern eine
+Vorprüfung davor, vor ``preUmount`` oder vor ``preCommit``. Sie nennt die
+Benutzer und erspart im Normalfall beide Folgen. Offen: Name der Option,
+Default (``none`` oder die Suche in ``/proc``), Zeitpunkt (vor
+``preUmount`` kann ein Hook die Dienste noch nicht angehalten haben), und ob
+sich eine neue Plugin-Art für zwei bis drei Implementierungen lohnt.
+
+Alternative ohne Plugin: ``preCommit`` erst an der Hilfsstelle laufen lassen,
+wie ``postCommit``, aber beschreibbar. Nachteil: Werkzeuge mit festem Pfad
+(``emerge --sync``) erreichen den Stapel dann nicht mehr.
+
+Kern oder Hook
+--------------
+
+Grundsatz: Das Tooling bleibt so schlank, dass die Community es leicht
+reviewen kann; Sonderfälle gehören in Plugins und Hooks. Zu prüfen ist, welche
+vorhandenen Eigenschaften besser in Hooks leben. Kandidaten, ohne Vorentscheidung:
+
+* ``fold.checksum=on`` und die Markierung ``.checksum``: überträgt nicht mehr
+  als ``auto``, liest nur alles einmal.
+* Das Weiterreichen von ``/forcefsck`` beim Checkpoint. Es läuft unabhängig
+  von einem Commit; ``preCheckpoint`` läuft nur vor einem Checkpoint.
+* ``signal.owner``, ``progress``, ``validate=`` und die Generationen mit
+  ``keep=``: Optionen, die nur wenige brauchen.
+
+Nicht geeignet sind Schritte, die scheitern dürfen müssen: Hooks brechen
+nichts ab.
+
+Anwender-Doku
+-------------
+
+Knapp, prägnant, mit Beispielen; alle Betriebsarten gleichwertig. Es fehlen:
+
+* Reihenfolge der Einrichtung: Das Dateisystem des Stores muss gemountet
+  sein, *bevor* ``stst init`` läuft. Sonst verdeckt der spätere Mount den
+  Store, und der Stapel findet ihn nicht (Fund aus dem Feldtest). stst prüft
+  das bewusst nicht.
+* Beispiel ``/var/log`` als eigener Stapel. Unter Alpine liegt ``syslog`` im
+  Runlevel ``boot``, braucht aber ``localmount``; ein Stapel aus der ``fstab``
+  ist also schon gemountet. Busybox ``syslogd`` folgt auch einem später
+  gemounteten Stapel. Weder Hook noch anderer Runlevel ist nötig. Für ``stst
+  commit`` im Betrieb muss ``syslog`` angehalten werden.
+* ``/var/log`` und ``/var/cache`` vom Root trennen, damit sie dessen Upper
+  nicht füllen. Vorher ``/var/cache/rc`` im Root-Dateisystem löschen: OpenRC
+  liest den Cache, bevor ``localmount`` läuft, und fände dort immer den alten.
+* Voller Upper des Root-Stapels: Dateien werden abgeschnitten, der Commit macht
+  es dauerhaft. Den Cache von OpenRC rettet ``50-openrc-deptree``; von Hand
+  hilft ``rc-update -u``.
+* Größe des Uppers: ``size=…%`` zählt nur den RAM. Swap vergrößert den Upper
+  nicht, nimmt aber ausgelagerte Seiten auf; auf einer SD-Karte schreibt er
+  damit auf den Flash.
+* Upgrades: Kernel, Initramfs und Bootloader in ``maint``, weil ``/boot``
+  außerhalb des Stapels liegt (Verweis auf
+  https://wiki.alpinelinux.org/wiki/Upgrading_Alpine). Andere Pakete gehen auch
+  in ``stacked``; den Kernel mit ``apk upgrade --ignore <paket>`` auslassen.
+* ``fold.checksum=on`` liest bei jedem Fold alle Daten. Das kann schwache
+  Stellen eines Datenträgers früh zeigen und ihm Gelegenheit zum Auffrischen
+  geben; vorsichtig formulieren, denn ob er das tut, ist seine Sache, und
+  SD-Karten haben meist kein SMART. Gilt nicht für ``fsck``.
+
+Feldtest
+--------
+
+* Alles seit der Einführung der Hooks (Hooks, ``commit.fs``, Commit über die
+  Hilfsstelle, Inhaltsvergleich im Fold, Signaldateien) ist auf echter
+  Hardware noch nicht gelaufen.
+* Falsche Uhr: ``swclock`` nach einem Stromausfall mit alter Zeit, Verhalten
+  von ``rsync`` und ``chronyd`` (``makestep``).
+* Root-Stapel unter Gentoo.
+
+Geplant
+-------
+
+* ``--dry-run`` für Subkommandos, bei denen es sinnvoll ist, z. B. ``stst
+  init``: prüft die Optionen und zeigt, was geschähe, ohne etwas zu tun;
+  mit ``-v`` bzw. ``--verbose`` ausführlicher. Zeitlich nahe ``uhelper``.
+  Voraussetzung ist die vollständige Prüfung der Optionswerte: Heute werden
+  falsche Werte bei ``mode``, ``commit``, ``keep``, ``store``,
+  ``squashfs.comp`` und ``upper.opts`` angenommen und fallen erst später oder
+  gar nicht auf.
+* Wiki-Artikel für Alpine, nur in einem Branch, erst nach einigen Wochen oder
+  Monaten Bewährung.
+* Meldung an OpenRC: ``savecache`` schreibt den Cache nicht atomar; bei
+  vollem Dateisystem bleibt ein abgeschnittener ``deptree`` zurück, der beim
+  Boot ungeprüft benutzt wird.
+* Alpine-Paket: ``README.rst`` der Hooks evtl. in ein ``-doc``-Paket.
+* Dieses Dokument auf Englisch umstellen.
+* Kosmetik: Beim Aushängen nach einem Commit heißt die alte Generation in der
+  Meldung ``00001.sqfs (deleted)``, weil ``gc`` ihr Image schon entfernt hat.
+
+Einzelfragen
+------------
 
 * Wie verhält sich ``overlaytmpfs`` des Alpine-Initramfs zu
   ``stst-init``? (``init=`` reicht das Initramfs durch, am RPi geprüft.)
