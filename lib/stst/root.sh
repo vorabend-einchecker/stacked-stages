@@ -788,6 +788,16 @@ rootMain() {
 		exec "$init" "$@"
 	fi
 
+	# A typing error must not go unnoticed: it starts the stack instead of
+	# the maintenance.
+	case $(rootParam stst.mode) in
+	'' | stacked | maint) ;;
+	*)
+		ewarn "Unknown stst.mode=$(rootParam stst.mode) (stacked, maint), taking stacked"
+		rootLog "unknown stst.mode=$(rootParam stst.mode), taking stacked"
+		;;
+	esac
+
 	opts=$(rootParam stst.root)
 	# Invalid options are reported by the assembly; check and fold then
 	# take the defaults.

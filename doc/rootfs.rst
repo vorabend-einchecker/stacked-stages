@@ -105,7 +105,7 @@ kernel; ``stst-init`` reads ``/proc/cmdline`` itself.
 Modes
 =====
 
-Active (``stst.root=`` given)
+``stst.mode=stacked`` (default, ``stst.root=`` given)
    Pending checkpoints are folded, then the overlay is assembled as
    described above. A power loss discards all changes. An orderly shutdown
    commits them, if the service ``stst-checkpoint`` is set up and
@@ -117,6 +117,10 @@ Active (``stst.root=`` given)
    pending (it folds the checkpoints), then starts the real init
    directly on the root file system, read-write or read-only as the
    kernel command line says (``rw`` is what you usually want here).
+
+   To switch between the two, only change the value; ``stst.mode=`` can
+   stay on the kernel command line. An unknown value gives a warning and
+   counts as ``stacked``.
 
 ``stst=off``
    Emergency only, not for regular use. stst does nothing at all and
@@ -402,7 +406,7 @@ Two typical uses:
   ``commit=shutdown`` makes it the moment at which the work is saved. The
   medium is spared all the same: months of writes in the RAM become a
   single one.
-* A sealed system that is to start from the same state every time.
+* A system that is to start from the same state every time.
   ``commit=manual`` makes every change of that state an explicit decision.
 
 Setting it up

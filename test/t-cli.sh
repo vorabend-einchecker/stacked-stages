@@ -81,7 +81,7 @@ exOpts='name=ks,store=squashfs,upper.opts=size=2g|mode=0700,commit=shutdown,squa
 # The store is exported as absolute path; all options are exported with
 # their effective value except progress, lower and upper.path, which are
 # exported only if set. Keyed lists are merged with their defaults.
-assertEq "/var/lib/stst/ks /usr/src stst name=ks,store=squashfs,upper=tmpfs,upper.opts=size=2g|mode=0700,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=-b|1M,delta.format=squashfs,fold.checksum=auto,fsck=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0" \
+assertEq "/var/lib/stst/ks /usr/src stst name=ks,store=squashfs,upper=tmpfs,upper.opts=size=2g|mode=0700,mode=stacked,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=-b|1M,delta.format=squashfs,fold.checksum=auto,fsck=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0" \
 	"$(runStst export-as fstab -o "$exOpts" %stst/ks /usr/src 2>&1)" "export-as fstab"
 
 # Fixed point: an exported fstab line, read back, exports the same line.

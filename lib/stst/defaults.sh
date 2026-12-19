@@ -36,7 +36,7 @@ upper          tmpfs                                 always
 upper.opts     mode=0755                             always
 upper.path     -                                     ifset
 lower          -                                     ifset
-mode           sealed                                always
+mode           stacked                               always
 commit         shutdown                              always
 keep           1                                     always
 gc             auto                                  always

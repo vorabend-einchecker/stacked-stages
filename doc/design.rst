@@ -152,7 +152,7 @@ Gemergte Sicht
    Whiteout- und Opaque-Semantik von OverlayFS nie selbst nachbilden.
 
 Modus
-   ``sealed``: Änderungen sind flüchtig, bis ein Commit erfolgt.
+   ``stacked``: Änderungen sind flüchtig, bis ein Commit erfolgt.
    ``maint``: Änderungen sind sofort dauerhaft (Wartung).
 
 Commit
@@ -293,7 +293,7 @@ Datensatz eines Stapels ohne ``fstab``-Zeile nicht finden.
 Modi
 ----
 
-``sealed``
+``stacked``
    Standardbetrieb. Generation read-only, darüber ein Upper. Bei
    flüchtigem Upper überleben Änderungen nur per Commit.
 
@@ -312,7 +312,13 @@ Modi
      ``overlay=disable``).
 
 Der Modus lässt sich pro Stapel setzen; für den Root-Stapel über die
-Kernel-Kommandozeile.
+Kernel-Kommandozeile (``stst.mode=stacked|maint``, gleiche Begriffe in allen
+Verwaltungsarten). Ein unbekannter Wert von ``stst.mode`` führt zu einer
+Warnung und gilt als ``stacked``.
+
+Der Standardbetrieb hieß zuvor ``sealed``. Das klang zu starr und war
+doppelt belegt: „Seal“ bezeichnet weiterhin das Abschließen einer Generation
+oder eines Deltas.
 
 
 Mehrstufige Stapel
@@ -426,7 +432,7 @@ Store-Plugins
 -------------
 
 +------------+------------+----------------------------+---------------------------------+---------------------------------------+
-| Store      | Fähigkeit  | Generation                 | Modus ``sealed``                | Modus ``maint``                       |
+| Store      | Fähigkeit  | Generation                 | Modus ``stacked``               | Modus ``maint``                       |
 +============+============+============================+=================================+=======================================+
 | squashfs   | image      | ``gen/NNNNN.sqfs``         | Image (loop, ro) + Upper        | Image + persistenter Upper            |
 +------------+------------+----------------------------+---------------------------------+---------------------------------------+
@@ -694,7 +700,7 @@ Wartung bei ``writable``-Stores
    ``pending`` entfernen.
 
 Ein Absturz während der Wartung lässt ``current`` unberührt. Beim nächsten
-Start im Modus ``sealed`` läuft die alte Generation; ``pending`` bleibt
+Start im Modus ``stacked`` läuft die alte Generation; ``pending`` bleibt
 zum Fortsetzen (``maint``) oder Verwerfen (``discard``) erhalten.
 
 Boot-Validierung und Fallback
@@ -783,7 +789,7 @@ fstab
    # <store>          <mountpoint>     <type>  <options>                                       <dump> <pass>
    %stst/kernel-src   /usr/src         stst  name=kernel-src,store=squashfs,upper=tmpfs,commit=shutdown           0 0
    /store/var-lib     /var/lib         stst  name=var-lib,store=writable,upper=tmpfs,commit=manual,keep=3       0 0
-   /dev/mmcblk0p3     /opt/data        stst  name=data,store=plain,upper=none,mode=sealed                       0 0
+   /dev/mmcblk0p3     /opt/data        stst  name=data,store=plain,upper=none,mode=stacked                      0 0
    /store/etc-app     /etc/app         stst  name=app,stages=tmpfs:delta:squashfs,checkpoint=shutdown,fold.max=8   0 0
 
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -802,7 +808,7 @@ fstab
 |                |                                            |                | dessen Mount-Optionen; pro Schlüssel mit dem |
 |                |                                            |                | Default zusammengeführt                      |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| ``mode``       | ``sealed``, ``maint``                      | ``sealed``     | Betriebsmodus                                |
+| ``mode``       | ``stacked``, ``maint``                     | ``stacked``    | Betriebsmodus                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``commit``     | ``none``, ``manual``, ``shutdown``,        | ``shutdown``   | Auslöser für Commits                         |
 |                | ``idle``                                   |                |                                              |
@@ -2094,7 +2100,7 @@ Folgt auf das Fundament, nutzt dieselbe Bibliothek.
 * tmpfs unter ``/run`` anlegen, falls er fehlt.
 * Store ``plain`` (ersetzt ``mnt.system.rw`` und das Verhalten von
   ``init-overlay``).
-* ``stst-init`` als Stufe nach dem Root-Mount mit Modi ``sealed`` und
+* ``stst-init`` als Stufe nach dem Root-Mount mit Modi ``stacked`` und
   ``maint``, Verkettung zum ursprünglichen Init (``stst.init``,
   ``originit``) und Fehlerpolitik. Läuft mit und ohne Initramfs.
 * Root zunächst ohne Commit: flüchtig, Wartung per ``stst.mode=maint``.

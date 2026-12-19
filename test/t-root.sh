@@ -220,6 +220,16 @@ if rtBoot 'stst.root=store=plain,commit=manual,upper.opts=nonsense'; then
 	grep -q '.stst-mnt' "$rtRes/mountinfo" && testFail "failure: leftovers below /.stst-mnt"
 fi
 
+# The default mode by name, and a typing error in it.
+if rtBoot 'stst.mode=stacked stst.root=store=plain,commit=manual'; then
+	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "stst.mode=stacked"
+	grep -q 'Unknown stst.mode' "$rtRes/console" && testFail "stst.mode=stacked: warning"
+fi
+if rtBoot 'stst.mode=mait stst.root=store=plain,commit=manual'; then
+	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "unknown stst.mode: stacked"
+	rtConsole 'Unknown stst.mode=mait' "unknown stst.mode"
+fi
+
 rtFresh
 if rtBoot 'stst=off stst.root=store=plain,commit=manual'; then
 	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "inactive: original root"
