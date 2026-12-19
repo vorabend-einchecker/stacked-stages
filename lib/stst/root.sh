@@ -6,8 +6,8 @@
 # stst - root stack (stst-init)
 #
 # stst-init runs as PID 1 after the root file system is mounted, with or
-# without an initramfs (init=/sbin/stst-init). It folds pending deltas
-# into the root file system, assembles the root stack, takes the existing
+# without an initramfs (init=/sbin/stst-init). It checks the root file system (fsck.sh), folds
+# pending deltas into it, assembles the root stack, takes the existing
 # mounts into it, switches to it with pivot_root and starts the original
 # init (doc/design.rst, "Root-Stapel und Bootkette", "Commit des
 # Root-Stapels"). This stage supports store=plain with upper=tmpfs.
@@ -29,6 +29,8 @@
 
 # shellcheck source=delta.sh
 . "$STST_LIBDIR/delta.sh"
+# shellcheck source=fsck.sh
+. "$STST_LIBDIR/fsck.sh"
 
 # Assembly area on the root file system; must exist as an empty directory.
 rootMnt=/.stst-mnt
@@ -157,7 +159,7 @@ rootDeltaNext() {
 # a delta.
 rootExcluded() {
 	local f n
-	for f in "$1"/.stst-*; do
+	for f in "$1"/.stst-* "$1/forcefsck"; do
 		[ -e "$f" ] || [ -L "$f" ] || continue
 		n=${f##*/}
 		case " $rootSignalNames " in
@@ -173,7 +175,7 @@ rootUpperChanged() {
 	for f in "$1"/* "$1"/.*; do
 		n=${f##*/}
 		case $n in
-		'.' | '..') continue ;;
+		'.' | '..' | forcefsck) continue ;;
 		esac
 		[ -e "$f" ] || [ -L "$f" ] || continue
 		case $n in
@@ -364,6 +366,10 @@ rootFold() {
 # request is never lowered from force to once.
 rootRequest() {
 	local f v
+	if [ "$(cat "$stackRun/fsck" 2>/dev/null)" = failed ]; then
+		eerror "No commit: the root file system has errors that could not be repaired"
+		return 1
+	fi
 	f=$stackRun/commit
 	v=$1
 	[ "$(cat "$f" 2>/dev/null)" = force ] && v=force
@@ -391,6 +397,23 @@ rootCheckpoint() {
 	return $rc
 }
 
+# rootForceFsck: a request for a check at the next boot (/forcefsck in the
+# running system) goes directly to the root file system, independent of a
+# commit. stst-init finds it there before the fold. A delta never contains
+# the file: the fold would bring it back after every check.
+rootForceFsck() {
+	[ -e "$stackLower/forcefsck" ] && return 0
+	rootStep "Requesting a file system check for the next boot" rootForceFsckWrite
+}
+rootForceFsckWrite() {
+	local rc
+	mount -n -o remount,rw "$stackLower" || return 1
+	: >"$stackLower/forcefsck" && sync
+	rc=$?
+	mount -n -o remount,ro "$stackLower" || rc=1
+	return $rc
+}
+
 rootCheckpointSteps() {
 	local upper seq part rc force
 	upper=$stackUpperPath/upper
@@ -400,6 +423,14 @@ rootCheckpointSteps() {
 		eerror "localmount must not stop before the checkpoint: stst-checkpoint belongs in the shutdown runlevel (rc-update -u updates the dependencies)"
 		return 1
 	fi
+	if [ "$(cat "$stackRun/fsck" 2>/dev/null)" = failed ]; then
+		eerror "No checkpoint: the root file system has errors that could not be repaired"
+		eerror "The changes since the last boot are lost"
+		[ ! -e /forcefsck ] ||
+			eerror "/forcefsck is not passed on; use forcefsck on the kernel command line"
+		return 1
+	fi
+	[ ! -e /forcefsck ] || rootForceFsck
 	# A request with stst commit wins over everything, like a commit
 	# signal file over a nocommit one.
 	force=
@@ -528,7 +559,8 @@ rootUpper() {
 	mount -n -t tmpfs -o "$(coreListCommas "$(coreOptValue upper.opts)")" \
 		stst-upper:root "$rootMnt/rw" &&
 		mkdir -m 0755 "$rootMnt/rw/upper" "$rootMnt/rw/work" &&
-		printf 'plain\n' >"$rootMnt/rw/base"
+		printf 'plain\n' >"$rootMnt/rw/base" || return 1
+	[ -z "$fsckForwardForce" ] || : >"$rootMnt/rw/upper/forcefsck"
 }
 
 # rootDeltaLayersMount: after a failed fold, the pending deltas become
@@ -583,11 +615,13 @@ rootRun() {
 }
 
 rootRecord() {
-	local run
+	local run rc
 	run=$stackRun
 	stackRun=$rootMnt/merged$run
-	stackRecordWrite
+	stackRecordWrite && printf '%s\n' "$fsckResult" >"$stackRun/fsck"
+	rc=$?
 	stackRun=$run
+	return $rc
 }
 
 rootMoveParts() {
@@ -685,7 +719,9 @@ rootRestart() {
 	fi
 	[ -n "$procOwn" ] && umount /proc
 	STST_FOLD_RO=$rootFoldRo
-	export STST_FOLD_RO
+	STST_FSCK_DONE=$fsckResult
+	STST_FSCK_FORWARD=$fsckForwardForce
+	export STST_FOLD_RO STST_FSCK_DONE STST_FSCK_FORWARD
 	exec "$0" "$@"
 }
 
@@ -721,11 +757,16 @@ rootFail() {
 
 # rootMain [<arguments of init>...]
 rootMain() {
-	local procOwn init onerror opts why sum
+	local procOwn init onerror opts why sum fsck
 	: "${PATH:=/sbin:/bin:/usr/sbin:/usr/bin}"
 	procOwn=
 	if [ ! -r /proc/self/mountinfo ]; then
 		mount -n -t proc proc /proc && procOwn=1
+	fi
+	# Started again after the check of the root file system.
+	if [ -n "${STST_FSCK_PROC+x}" ]; then
+		procOwn=$STST_FSCK_PROC
+		unset STST_FSCK_PROC
 	fi
 	coreMsgInit
 	# Started again by rootRestart.
@@ -747,14 +788,31 @@ rootMain() {
 		exec "$init" "$@"
 	fi
 
+	# A typing error must not go unnoticed: it starts the stack instead of
+	# the maintenance.
+	case $(rootParam stst.mode) in
+	'' | stacked | maint) ;;
+	*)
+		ewarn "Unknown stst.mode=$(rootParam stst.mode) (stacked, maint), taking stacked"
+		rootLog "unknown stst.mode=$(rootParam stst.mode), taking stacked"
+		;;
+	esac
+
 	opts=$(rootParam stst.root)
-	if rootFoldPending; then
-		# Invalid options are reported by the assembly; the fold then
-		# takes the default.
-		sum=auto
-		if rootConfig "$opts" >/dev/null 2>&1; then
-			sum=$(coreOptValue fold.checksum)
-		fi
+	# Invalid options are reported by the assembly; check and fold then
+	# take the defaults.
+	sum=auto
+	fsck=auto
+	if rootConfig "$opts" >/dev/null 2>&1; then
+		sum=$(coreOptValue fold.checksum)
+		fsck=$(coreOptValue fsck)
+	fi
+	fsckMain "$fsck" "$@"
+	if [ "$fsckResult" = failed ]; then
+		# Error mode: nothing writes to the damaged file system.
+		! rootFoldPending ||
+			ewarn "No fold into a damaged root file system, the deltas stay"
+	elif rootFoldPending; then
 		if [ -n "$(rootDeltas /)" ]; then
 			einfo "Folding pending deltas into the root file system"
 		else

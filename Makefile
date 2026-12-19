@@ -11,7 +11,7 @@ SBINDIR ?= /sbin
 INITDIR ?= /etc/init.d
 
 LIBFILES = $(wildcard lib/stst/*.sh)
-PLUGINDIRS = store upper ptr
+PLUGINDIRS = store upper ptr fsck
 
 install:
 	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(SBINDIR) $(DESTDIR)$(INITDIR)
@@ -36,6 +36,9 @@ install:
 	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
 		openrc/stst-checkpoint.initd >$(DESTDIR)$(INITDIR)/stst-checkpoint
 	chmod 0755 $(DESTDIR)$(INITDIR)/stst-checkpoint
+	sed 's|^STST_LIBDIR=$${STST_LIBDIR:-/usr/lib/stst}$$|STST_LIBDIR=$${STST_LIBDIR:-$(LIBDIR)}|' \
+		openrc/stst-fsck.initd >$(DESTDIR)$(INITDIR)/stst-fsck
+	chmod 0755 $(DESTDIR)$(INITDIR)/stst-fsck
 
 test:
 	sh test/run.sh

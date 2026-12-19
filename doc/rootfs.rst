@@ -21,6 +21,8 @@ The kernel, or the initramfs, mounts the root file system as usual and
 starts the program given by ``init=``. With ``init=/sbin/stst-init`` this
 is stst. As the first process (PID 1) it
 
+* checks the root file system (see `Checking the root file system`_) and
+  folds pending checkpoints into it (see `Committing the root`_),
 * remounts the root file system read-only,
 * builds the overlay below ``/.stst-mnt``, with the root file system as
   the lower layer and a tmpfs as the upper layer,
@@ -60,7 +62,11 @@ Requirements
   system; for committing the root also ``loop`` and ``squashfs``.
 * For committing the root: ``mksquashfs`` (``squashfs-tools``) and
   ``rsync`` (3.2.4 or later recommended, see `Committing the root`_).
-  Install ``rsync`` before the first checkpoint.
+  Install ``rsync`` before the first checkpoint. Old distributions have an
+  older one (Alpine 3.12: 3.1.3); stst works with it, but only warns about
+  the danger described there.
+* For the check of the root file system: its ``fsck.<type>``, e.g. from
+  ``e2fsprogs`` or ``f2fs-tools``.
 * An initramfs, if there is one, must pass ``init=`` on. Alpine
   ``mkinitfs`` does (checked on a Raspberry Pi with the root on LVM).
 
@@ -99,10 +105,11 @@ kernel; ``stst-init`` reads ``/proc/cmdline`` itself.
 Modes
 =====
 
-Active (``stst.root=`` given)
+``stst.mode=stacked`` (default, ``stst.root=`` given)
    Pending checkpoints are folded, then the overlay is assembled as
-   described above. Changes are lost at the next boot, unless they are
-   committed (see `Committing the root`_).
+   described above. A power loss discards all changes. An orderly shutdown
+   commits them, if the service ``stst-checkpoint`` is set up and
+   ``commit=manual`` is not given (see `Committing the root`_).
 
 ``stst.mode=maint``
    The recommended way to change the root file system: updates, package
@@ -110,6 +117,10 @@ Active (``stst.root=`` given)
    pending (it folds the checkpoints), then starts the real init
    directly on the root file system, read-write or read-only as the
    kernel command line says (``rw`` is what you usually want here).
+
+   To switch between the two, only change the value; ``stst.mode=`` can
+   stay on the kernel command line. An unknown value gives a warning and
+   counts as ``stacked``.
 
 ``stst=off``
    Emergency only, not for regular use. stst does nothing at all and
@@ -124,7 +135,8 @@ Without ``stst.root=``
 
    With an active root stack, every change to the root file system is
    lost at the next boot, configuration included, unless it is
-   committed. Even ``rc-update`` only creates a symlink in
+   committed. Without the service ``stst-checkpoint``, nothing is
+   committed, whatever ``commit=`` says. Even ``rc-update`` only creates a symlink in
    ``/etc/runlevels``, which lives in the tmpfs. Set the system up in
    ``stst.mode=maint``.
 
@@ -191,6 +203,97 @@ Enable them in ``stst.mode=maint`` (see above)::
 The whole order and the pitfalls are described in ``doc/usage.rst``,
 section "Shutdown".
 
+
+Checking the root file system
+=============================
+
+With an active root stack, OpenRC cannot check the root file system: its
+service ``fsck`` sees the overlay. So ``stst-init`` checks it, before the
+fold and before the stack is built, and in the same way as OpenRC would.
+
+``fsck=`` in ``stst.root=``:
+
+``auto`` (default)
+   ``fsck.<type> -p``: a quick check, complete only if the file system
+   itself asks for it. It does not find damage that nobody has noticed yet.
+``force``
+   A complete check at every boot.
+``off``
+   No check, also if one is requested.
+
+A single complete check is requested as usual with OpenRC:
+
+* ``touch /forcefsck`` in the running system. At shutdown,
+  ``stst-checkpoint`` writes the request to the root file system, with any
+  value of ``commit=``; the service must be in the ``shutdown`` runlevel.
+  The file is removed after a successful check, otherwise it stays. It is
+  also handed on to the running system, so that OpenRC checks the other
+  file systems, too.
+* ``forcefsck`` on the kernel command line. This also works if nothing can
+  be written to the root file system any more.
+
+How it is done
+   Usually ``fsck`` runs on the root file system mounted read-only. If it
+   has repaired something and asks for a reboot (exit code 2 or 3), it
+   runs a second time. If that finds no errors, the system reboots,
+   because the kernel still has the old data; if it does, the repair has
+   failed, and there is no reboot that could repeat for ever.
+
+   ``f2fs`` cannot be checked like this. ``stst-init`` copies ``fsck.f2fs``
+   to the RAM, unmounts the root file system, checks it and mounts it
+   again. No reboot is necessary after a repair.
+
+``/etc/fstab`` is not used
+   On purpose, stst does not look at the ``/`` line of ``/etc/fstab``, also
+   not at its check number (the last field). We advise against describing
+   the root stack in ``fstab``. The line is for the boots without a root
+   stack (``stst.mode=maint``, ``stst=off``, a failed assembly). Then OpenRC
+   checks the root file system itself, with all its reactions, in
+   ``stst.mode=maint`` in addition to ``stst-init``.
+
+If the repair fails
+-------------------
+
+The system should still come up, so that it can be reached. The root stack
+is built in an error mode:
+
+* The root file system stays read-only. Pending checkpoints are not
+  folded, but stacked, so the latest state is visible.
+* **Nothing is committed at shutdown.** All changes are in the RAM only and
+  are lost with the next reboot, also with ``commit=shutdown``. The same
+  is true for other stacks whose store is on ``/``.
+* The next boot tries again.
+
+To repair it, boot with a shell instead of stst (``init=/bin/sh`` and
+``ro``), or use another system, and run ``fsck.<type>`` by hand
+(``fsck.f2fs`` needs ``-f`` on the mounted root file system).
+Think about replacing the medium.
+
+Telling OpenRC
+   The service ``stst-fsck`` fails if the repair has failed::
+
+      rc-update add stst-fsck boot
+
+   The boot goes on, with ``ERROR: stst-fsck failed to start`` on the
+   console. ``rc-status boot`` shows the service as stopped, and
+   ``rc-service stst-fsck status`` ends with an exit code other than 0,
+   e.g. for remote monitoring. Without a root stack, the service always
+   starts: it has nothing to report, OpenRC checks the file system itself.
+   ``stst info /`` and ``dmesg`` show the result, too.
+
+Making other services depend on it
+   Your decision. To keep a single service from running on a damaged
+   system, e.g. a database, put this into ``/etc/conf.d/<service>``::
+
+      rc_need="stst-fsck"
+
+   The same line in ``/etc/conf.d/localmount`` (or ``/etc/conf.d/fsck``)
+   comes close to what OpenRC does if it cannot repair the root file
+   system itself: the boot stops. **Be careful with a remote system:**
+   nearly everything needs ``localmount``, so after a failed repair there
+   is no network and no SSH. Use it only if somebody can get to the
+   console. stst does not set it by default, so that the system can be
+   reached.
 
 Reserved names
 ==============
@@ -267,7 +370,8 @@ start, and nothing is changed.
 When to commit
 --------------
 
-While the system runs, all writes go to the RAM, whatever is chosen here.
+``commit=`` in ``stst.root=`` decides; the default is ``shutdown``. While
+the system runs, all writes go to the RAM, whatever is chosen here.
 A power loss always discards them, and the system starts again from the
 last committed state. The choice is only about an orderly shutdown or
 reboot:
@@ -302,7 +406,7 @@ Two typical uses:
   ``commit=shutdown`` makes it the moment at which the work is saved. The
   medium is spared all the same: months of writes in the RAM become a
   single one.
-* A sealed system that is to start from the same state every time.
+* A system that is to start from the same state every time.
   ``commit=manual`` makes every change of that state an explicit decision.
 
 Setting it up
@@ -310,9 +414,9 @@ Setting it up
 
 In ``stst.mode=maint``:
 
-#. Add ``commit=shutdown`` to ``stst.root=`` to take a checkpoint at
-   every shutdown. Without it (``commit=manual``), a checkpoint is taken
-   only on request: ``stst commit /`` in the running system requests one
+#. Without further options (``commit=shutdown``, the default), a checkpoint
+   is taken at every shutdown. With ``commit=manual`` in ``stst.root=``, it
+   is taken only on request: ``stst commit /`` in the running system requests one
    for the next shutdown (only with changes), ``stst commit / --force``
    requests one in any case and makes the fold compare file contents.
    The request lives in ``/run`` and is lost with a power loss, together
@@ -330,6 +434,15 @@ wait for the fold (``deltas``) and a pending request (``requested``).
 ``localmount`` leaves ``/.stst-mnt`` mounted, because the service needs it;
 a ``no_umounts`` line for it in ``/etc/conf.d/localmount`` (earlier
 versions) is not necessary any more and does no harm.
+
+Updating stst itself
+--------------------
+
+Install a new version of stst in ``stst.mode=maint``, not in the running
+system. As part of a checkpoint it would work, too, but if the power fails
+during that fold, the next boot could start with a mixture of old and new
+files of stst. Checkpoints that still wait are folded by the old version at
+this boot.
 
 When the fold keeps failing: maintenance twice
 ----------------------------------------------

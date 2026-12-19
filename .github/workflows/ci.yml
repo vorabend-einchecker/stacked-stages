@@ -16,10 +16,10 @@ jobs:
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck devscripts
       - name: shellcheck
-        run: shellcheck sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh test/power/*.sh
+        run: shellcheck sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd openrc/stst-fsck.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh test/power/*.sh
       # Without -p: Debian policy mode, allows "local" (project decision).
       - name: checkbashisms
-        run: checkbashisms -f sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh test/power/*.sh
+        run: checkbashisms -f sbin/stst openrc/stst.initd openrc/stst-shutdown.initd openrc/stst-checkpoint.initd openrc/stst-fsck.initd lib/stst/*.sh lib/stst/*/*.sh test/*.sh test/power/*.sh
 
   test:
     runs-on: ubuntu-latest
@@ -72,6 +72,8 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -v /tmp/pw:/out alpine:latest /src/test/power/build.sh /src /out
       - name: Power failures (${{ matrix.fs }})
         run: sudo python3 test/power/powerloss.py /tmp/pw --fs ${{ matrix.fs }} --cuts 25
+      - name: File system check (${{ matrix.fs }})
+        run: sudo python3 test/power/fsck.py /tmp/pw --fs ${{ matrix.fs }}
       - name: Consoles of failed cases
         if: failure()
         run: sudo sh -c 'tail -n 60 /tmp/pw/*.log'

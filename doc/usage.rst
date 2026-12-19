@@ -310,7 +310,7 @@ by hand that works, as configuration. It only prints; redirect the
 output where it belongs::
 
    # stst export-as fstab kernel-src
-   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=sealed,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
+   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=stacked,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
 
    # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
    # cat /etc/conf.d/stst.kernel-src
@@ -320,7 +320,7 @@ output where it belongs::
    STST_SOURCE='/var/lib/stst/kernel-src'
    STST_STORE='squashfs'
    STST_UPPER='tmpfs'
-   STST_MODE='sealed'
+   STST_MODE='stacked'
    STST_COMMIT='shutdown'
    STST_KEEP='1'
    ...
@@ -399,7 +399,7 @@ Options
 | ``upper.opts``     | list of tmpfs mount options, e.g. ``size=2g``;       |
 |                    | merged with the default ``mode=0755``                |
 +--------------------+------------------------------------------------------+
-| ``commit``         | ``manual`` (default) or ``shutdown``                 |
+| ``commit``         | ``shutdown`` (default) or ``manual``                 |
 +--------------------+------------------------------------------------------+
 | ``keep``           | generations to keep (default 1)                      |
 +--------------------+------------------------------------------------------+
@@ -420,6 +420,10 @@ Options
 +--------------------+------------------------------------------------------+
 | ``squashfs.opts``  | list of further mksquashfs arguments; a value that   |
 |                    | is set, also an empty one, replaces the default      |
++--------------------+------------------------------------------------------+
+| ``fsck``           | check of the root file system before the root stack  |
+|                    | is built: ``auto`` (default), ``force`` or ``off``   |
+|                    | (see ``doc/rootfs.rst``)                             |
 +--------------------+------------------------------------------------------+
 | ``delta.format``   | format of the checkpoints of the root stack; only    |
 |                    | ``squashfs`` (default) so far                        |

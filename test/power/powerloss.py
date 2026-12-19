@@ -113,8 +113,8 @@ def boot(args, data, do, record=False, log_name=None):
            "-kernel", args.build + "/vmlinuz", "-initrd", args.build + "/initrd",
            "-drive", f"file=nbd+unix:///?socket={tmp}/nbd,format=raw,if=virtio",
            "-append", "console=ttyS0 quiet panic=-1 stst.init=/testinit "
-           f"stst.root=store=plain,commit=shutdown pwfs={args.fs} pwdo={do} "
-           + args.append]
+           + ("" if "stst.root=" in args.append else "stst.root=store=plain ")
+           + f"pwfs={args.fs} pwdo={do} " + args.append]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     timer = threading.Timer(args.timeout, proc.kill)

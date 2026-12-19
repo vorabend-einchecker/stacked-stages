@@ -72,6 +72,74 @@ assertStatus 1 "delta.format other than squashfs" \
 assertStatus 1 "store=plain outside the root stack" \
 	rtStst export-as fstab -o store=plain /x /y
 
+# --- Check of the root file system --------------------------------------
+
+assertEq 'clean repaired reboot reboot failed failed unable failed failed' \
+	"$(for rtRc in 0 1 2 3 4 6 8 12 16; do fsckEval $rtRc; done | tr '\n' ' ' | sed 's/ $//')" "exit codes of fsck"
+assertEq f2fs "$(fsckPluginFor f2fs)" "fsck plugin for f2fs"
+assertEq default "$(fsckPluginFor ext4)" "fsck plugin for other types"
+assertStatus 1 "invalid fsck value" \
+	rtStst export-as kernel-cmdline -o store=plain,fsck=yes / /
+
+# The programs copied for the check of the unmounted file system.
+mkdir -p "$rtDir/copy/bin"
+if fsckCopy "$rtDir/copy" sh && fsckCopy "$rtDir/copy" mount; then
+	if [ "$(id -u)" = 0 ]; then
+		assertEq ok "$(chroot "$rtDir/copy" /bin/sh -c 'mount --version; [ $? -ne 127 ] && echo ok' 2>/dev/null | tail -n 1)" \
+			"copied programs run"
+	fi
+else
+	testFail "fsckCopy"
+fi
+
+# rtFsck <mode> <command line> <exit code>...: run fsckMain with a fsck that
+# returns the exit codes one after the other. Prints the calls and the
+# result.
+mkdir "$rtDir/sbin"
+cat >"$rtDir/sbin/fsck.testfs" <<'FS'
+#!/bin/sh
+echo "fsck $*" >>"$RT_LOG"
+read -r rc <"$RT_CODES"
+sed -i 1d "$RT_CODES"
+exit "$rc"
+FS
+chmod 0755 "$rtDir/sbin/fsck.testfs"
+# shellcheck disable=SC2034,SC2317,SC2329
+rtFsck() {
+	(
+		RT_LOG=$rtDir/fsck.log
+		RT_CODES=$rtDir/fsck.codes
+		export RT_LOG RT_CODES
+		PATH=$rtDir/sbin:$PATH
+		: >"$RT_LOG"
+		printf '%s\n' "$2" >"$STST_CMDLINE_FILE"
+		rtMode=$1
+		shift 2
+		printf '%s\n' "$@" >"$RT_CODES"
+		fsckRoot() {
+			fsckDev=/dev/x
+			fsckType=testfs
+		}
+		rootIsRw() { return 1; }
+		rootLog() { :; }
+		fsckForceDone() { :; }
+		fsckReboot() { echo reboot >>"$RT_LOG"; }
+		fsckMain "$rtMode" >/dev/null 2>&1
+		echo "$fsckResult" >>"$RT_LOG"
+		tr '\n' ';' <"$RT_LOG"
+	)
+}
+assertEq 'fsck -p /dev/x;clean;' "$(rtFsck auto ro 0)" "fsck: clean"
+assertEq 'fsck -p -f /dev/x;clean;' "$(rtFsck force ro 0)" "fsck=force"
+assertEq 'fsck -p -f /dev/x;repaired;' "$(rtFsck auto 'ro forcefsck' 1)" "forcefsck, repaired"
+assertEq 'off;' "$(rtFsck off 'ro forcefsck' 0)" "fsck=off wins"
+assertEq 'fsck -p /dev/x;fsck -p -f /dev/x;reboot;failed;' "$(rtFsck auto ro 3 0)" \
+	"reboot after a clean second run"
+assertEq 'fsck -p /dev/x;fsck -p -f /dev/x;failed;' "$(rtFsck auto ro 3 3)" \
+	"no reboot if the repair does not last"
+assertEq 'fsck -p /dev/x;failed;' "$(rtFsck auto ro 4)" "fsck: not repaired"
+assertEq 'fsck -p /dev/x;unable;' "$(rtFsck auto ro 8)" "fsck: not possible"
+
 # --- Boot in a fake root ------------------------------------------------
 
 testRequire unshare chroot timeout
@@ -131,7 +199,7 @@ rtDeltas() {
 }
 
 rtFresh
-if rtBoot 'stst.root=store=plain'; then
+if rtBoot 'stst.root=store=plain,commit=manual'; then
 	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "active: root is the overlay"
 	assertEq 'arg1 arg2' "$(cat "$rtRes/args")" "active: init arguments"
 	assertEq yes "$(cat "$rtRes/written" 2>/dev/null)" "active: root writable"
@@ -145,15 +213,25 @@ if rtBoot 'stst.root=store=plain'; then
 fi
 
 rtFresh
-if rtBoot 'stst.root=store=plain,upper.opts=nonsense'; then
+if rtBoot 'stst.root=store=plain,commit=manual,upper.opts=nonsense'; then
 	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "failure: original root, rw again"
 	assertEq yes "$(cat "$rtRes/written" 2>/dev/null)" "failure: root writable"
 	rtConsole 'booting the original root' "failure"
 	grep -q '.stst-mnt' "$rtRes/mountinfo" && testFail "failure: leftovers below /.stst-mnt"
 fi
 
+# The default mode by name, and a typing error in it.
+if rtBoot 'stst.mode=stacked stst.root=store=plain,commit=manual'; then
+	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "stst.mode=stacked"
+	grep -q 'Unknown stst.mode' "$rtRes/console" && testFail "stst.mode=stacked: warning"
+fi
+if rtBoot 'stst.mode=mait stst.root=store=plain,commit=manual'; then
+	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "unknown stst.mode: stacked"
+	rtConsole 'Unknown stst.mode=mait' "unknown stst.mode"
+fi
+
 rtFresh
-if rtBoot 'stst=off stst.root=store=plain'; then
+if rtBoot 'stst=off stst.root=store=plain,commit=manual'; then
 	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "inactive: original root"
 	rtConsole 'inactive (stst=off)' "inactive"
 fi
@@ -188,7 +266,7 @@ fi
 # Fold at the next boot, with the root mounted read-only by the kernel;
 # no checkpoint without commit=shutdown.
 rtScript="echo more >/etc/more; $rtCheckpoint"
-if rtBoot 'ro stst.root=store=plain'; then
+if rtBoot 'ro stst.root=store=plain,commit=manual'; then
 	rtConsole 'Folding .stst-delta.00001' "fold"
 	assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "fold: then the stack"
 	assertEq new "$(cat "$rtFake/etc/new" 2>/dev/null)" "fold: new file"
@@ -206,7 +284,7 @@ fi
 rtScript=
 for rtLeft in part checksum; do
 	mount -o remount,rw "$rtFake" && echo left >"$rtFake/.stst-delta.00003.$rtLeft"
-	if rtBoot 'ro stst.root=store=plain'; then
+	if rtBoot 'ro stst.root=store=plain,commit=manual'; then
 		rtConsole 'Removing the leftovers' "leftover .$rtLeft"
 		assertEq '' "$(cd "$rtFake" && ls -d .stst-delta.* 2>/dev/null)" "leftover .$rtLeft removed"
 		assertEq 'overlay stst:root@plain rw' "$(rtRoot)" "leftover .$rtLeft: then the stack"
@@ -224,7 +302,7 @@ fi
 
 # A commit signal instead of commit=shutdown; the -once file stays out.
 rtScript="echo signal >/etc/signal; touch /.stst-commit-once; $rtCheckpoint"
-if rtBoot 'stst.root=store=plain'; then
+if rtBoot 'stst.root=store=plain,commit=manual'; then
 	assertEq '00001 ' "$(rtDeltas)" "signal: delta written"
 	unsquashfs -l "$rtFake/.stst-delta.00001" | grep -q 'commit-once' &&
 		testFail "signal: -once file in the delta"
@@ -239,14 +317,14 @@ mount -o remount,rw "$rtFake" && echo stale >"$rtFake/.stst-delta.00007.part"
 # Exported explicitly: busybox ash 1.31 does not pass assignments in
 # front of a function call on to child processes.
 export STST_FAULT=foldDone
-rtBoot 'stst.root=store=plain' crash
+rtBoot 'stst.root=store=plain,commit=manual' crash
 unset STST_FAULT
 assertEq '00001 ' "$(rtDeltas)" "crash: delta kept"
 
 # Failing fold: the stack runs with the delta as layer above the root
 # file system.
 export STST_FAULT_FAIL=fold
-rtBoot 'stst.root=store=plain'
+rtBoot 'stst.root=store=plain,commit=manual'
 rtOk=$?
 unset STST_FAULT_FAIL
 if [ $rtOk -eq 0 ]; then
@@ -259,7 +337,7 @@ fi
 
 # No rsync at all: reported before anything is changed, the delta stays.
 export RB_NO_RSYNC=1
-rtBoot 'stst.root=store=plain'
+rtBoot 'stst.root=store=plain,commit=manual'
 rtOk=$?
 unset RB_NO_RSYNC
 if [ $rtOk -eq 0 ]; then
@@ -271,12 +349,12 @@ if [ $rtOk -eq 0 ]; then
 fi
 
 # stst=off keeps still, also with a pending delta.
-if rtBoot 'stst=off stst.root=store=plain'; then
+if rtBoot 'stst=off stst.root=store=plain,commit=manual'; then
 	assertEq '00001 ' "$(rtDeltas)" "off: delta untouched"
 fi
 
 # Maintenance folds first, then runs without the stack.
-if rtBoot 'stst.mode=maint stst.root=store=plain'; then
+if rtBoot 'stst.mode=maint stst.root=store=plain,commit=manual'; then
 	rtConsole 'Folding .stst-delta.00001' "maint: fold"
 	assertEq 'tmpfs fakeroot rw' "$(rtRoot)" "maint: original root"
 	assertEq signal "$(cat "$rtFake/etc/signal" 2>/dev/null)" "maint: folded"
@@ -287,7 +365,7 @@ fi
 # stst commit with commit=manual: a request for the next shutdown, carried
 # out only with changes.
 rtScript="/src/sbin/stst commit /; /src/sbin/stst info / >/results/info-req; $rtCheckpoint"
-if rtBoot 'stst.root=store=plain'; then
+if rtBoot 'stst.root=store=plain,commit=manual'; then
 	grep -q '^requested *once$' "$rtRes/info-req" || testFail "request: stst info: $(cat "$rtRes/info-req")"
 	grep -q 'Checkpoint requested for the next shutdown (once)' "$rtRes/script.out" || testFail "request: message"
 	assertEq '' "$(rtDeltas)" "request without changes: no delta"
@@ -296,13 +374,13 @@ fi
 # stst commit --force: delta with marker, the fold compares contents and
 # takes over a change with the same size and time.
 rtScript="$(echo "$rtSame" | sed 's/FILE/loud/g'); /src/sbin/stst commit / --force; /src/sbin/stst commit /; /src/sbin/stst info / >/results/info-req; $rtCheckpoint"
-if rtBoot 'stst.root=store=plain'; then
+if rtBoot 'stst.root=store=plain,commit=manual'; then
 	grep -q '^requested *force$' "$rtRes/info-req" || testFail "force: not lowered to once"
 	assertEq '00001 ' "$(rtDeltas)" "force: delta written"
 	[ -e "$rtFake/.stst-delta.00001.checksum" ] || testFail "force: marker"
 fi
 rtScript="$rtCheckpoint"
-if rtBoot 'stst.root=store=plain'; then
+if rtBoot 'stst.root=store=plain,commit=manual'; then
 	rtConsole 'Comparing file contents (fold.checksum=auto)' "force: content comparison"
 	assertEq 2222 "$(cat "$rtFake/etc/loud")" "force: same size and time taken over"
 	[ -e "$rtFake/.stst-delta.00001.checksum" ] && testFail "force: marker left"
@@ -318,7 +396,7 @@ fi
 
 # --force without changes: an empty delta, reported.
 rtScript="/src/sbin/stst commit / --force; $rtCheckpoint"
-if rtBoot 'stst.root=store=plain'; then
+if rtBoot 'stst.root=store=plain,commit=manual'; then
 	grep -q 'the forced checkpoint is empty' "$rtRes/script.out" || testFail "empty force: message"
 	assertEq '00001 ' "$(rtDeltas)" "empty force: delta written"
 fi
@@ -339,15 +417,16 @@ if command -v ldd >/dev/null; then
 	fi
 	# The paths below /usr and /lib are bind mounts of the host in the
 	# test; write the files into the upper below them.
+	# Without commit=: the default is shutdown.
 	rtScript="echo new >/etc/new; cp -a /pkg/. /.stst-mnt/rw/upper/; $rtCheckpoint"
-	if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+	if rtBoot 'stst.root=store=plain'; then
 		assertEq '00001 ' "$(rtDeltas)" "rsync in the delta: delta written"
 		unsquashfs -l "$rtFake/.stst-delta.00001" | grep -q '/etc/new$' ||
 			testFail "rsync in the delta: delta incomplete"
 	fi
 	rtScript=
 	export RB_NO_RSYNC=1
-	rtBoot 'stst.root=store=plain'
+	rtBoot 'stst.root=store=plain,commit=manual'
 	rtOk=$?
 	unset RB_NO_RSYNC
 	if [ $rtOk -eq 0 ]; then
