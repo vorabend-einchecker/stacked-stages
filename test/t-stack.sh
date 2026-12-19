@@ -422,11 +422,17 @@ for stNext in stackMount stackCommit stackUmount; do
 	assertStatus 1 "commit running, $stNext" stQuiet $stNext
 	kill "$stPid"
 	wait "$stPid" 2>/dev/null
+	# A zombie does not count: nobody waits for the first sleep.
+	sh -c 'sleep 0 & echo $! >"$1"; exec sleep 30' sh "$stBase/run/t/view.pid" &
+	stPid=$!
+	sleep 1
 	[ $stNext != stackUmount ] || STST_COMMIT=shutdown
 	assertStatus 0 "interrupted, $stNext" stQuiet $stNext
 	[ $stNext != stackUmount ] || stQuiet stackMount
 	assertEq "$stNext" "$(cat "$STST_TARGET/rw")" "interrupted, $stNext: changes"
 	assertEq '' "$(coreMountsAt "$stBase/run/t/view")" "interrupted, $stNext: view gone"
+	kill "$stPid"
+	wait "$stPid" 2>/dev/null
 done
 STST_COMMIT=manual
 echo z >"$STST_TARGET/z"

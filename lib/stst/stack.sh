@@ -678,7 +678,9 @@ stackViewRecover() {
 	local pid
 	coreIsMountType "$stackRun/view" overlay || return 0
 	pid=$(cat "$stackRun/view.pid" 2>/dev/null)
-	if [ -n "$pid" ] && [ "$pid" != $$ ] && kill -0 "$pid" 2>/dev/null; then
+	# kill -0 also succeeds for a zombie, killed but not collected yet.
+	if [ -n "$pid" ] && [ "$pid" != $$ ] && kill -0 "$pid" 2>/dev/null &&
+		! grep -q '^State:.*Z' "/proc/$pid/status" 2>/dev/null; then
 		eerror "A commit of $stackName is running (process $pid)"
 		return 1
 	fi
