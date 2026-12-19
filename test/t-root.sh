@@ -280,6 +280,15 @@ if rtBoot 'ro stst.root=store=plain,commit=manual'; then
 	grep -q 'Comparing file contents' "$rtRes/console" && testFail "fold: content comparison without --force"
 fi
 
+# fold.checksum=off: size and time only.
+rtScript="$(echo "$rtSame" | sed 's/FILE/quiet/g; s/2222/3333/g'); echo off >/etc/new; $rtCheckpoint"
+rtBoot 'stst.root=store=plain' && assertEq '00001 ' "$(rtDeltas)" "fold.checksum=off: delta"
+rtScript=
+if rtBoot 'stst.root=store=plain,commit=manual,fold.checksum=off'; then
+	assertEq off "$(cat "$rtFake/etc/new")" "fold.checksum=off: folded"
+	assertEq 2222 "$(cat "$rtFake/etc/quiet")" "fold.checksum=off: same size and time left out"
+fi
+
 # Leftovers of a checkpoint interrupted by a power loss, without any delta.
 rtScript=
 for rtLeft in part checksum; do
@@ -412,20 +421,37 @@ rtShutdown() {
 	assertEq "$3" "$(rtDeltas)" "$4: delta"
 }
 
-# Created in maintenance, i.e. in the root file system: -once acts once.
+# Created in maintenance, i.e. in the root file system: -once never acts,
+# the next start removes it, stacked or maint, also from a read-only root.
+for rtFirst in '' 'ro ' 'stst.mode=maint '; do
+	rtFresh
+	touch "$rtFake/.stst-nocommit-once" "$rtFake/.stst-commit-once" "$rtFake/.stst-commit-always"
+	rtScript=
+	if rtBoot "${rtFirst}stst.root=store=plain"; then
+		for rtFile in commit-once nocommit-once; do
+			[ -e "$rtFake/.stst-$rtFile" ] && testFail "$rtFile, boot '$rtFirst': still there"
+		done
+		[ -e "$rtFake/.stst-commit-always" ] || testFail "commit-always, boot '$rtFirst': removed"
+		[ "$rtFirst" != 'ro ' ] || rtConsole 'Removing -once signal files' "drop"
+	fi
+done
 rtFresh
 touch "$rtFake/.stst-nocommit-once"
-rtShutdown commit=shutdown 'echo 1 >/etc/stamp' '' "nocommit-once from maintenance"
-[ -e "$rtFake/.stst-nocommit-once" ] && testFail "nocommit-once from maintenance: still there"
-rtShutdown commit=shutdown 'echo 1 >/etc/stamp' '00001 ' "after nocommit-once"
-
+rtShutdown commit=shutdown 'echo 1 >/etc/stamp' '00001 ' "nocommit-once from maintenance"
 rtFresh
 touch "$rtFake/.stst-commit-once"
-rtShutdown commit=manual 'echo 1 >/etc/stamp' '00001 ' "commit-once from maintenance"
-[ -e "$rtFake/.stst-commit-once" ] && testFail "commit-once from maintenance: still there"
-rtShutdown commit=manual 'echo 2 >/etc/stamp' '' "after commit-once"
+rtShutdown commit=manual 'echo 1 >/etc/stamp' '' "commit-once from maintenance"
+# stst=off touches nothing.
 mount -o remount,rw "$rtFake" && touch "$rtFake/.stst-commit-once"
-rtShutdown commit=manual : '' "commit-once without changes"
+rtScript=
+if rtBoot 'stst=off stst.root=store=plain'; then
+	[ -e "$rtFake/.stst-commit-once" ] || testFail "commit-once: removed with stst=off"
+fi
+
+# Created in the running system: -once acts once.
+rtFresh
+rtShutdown commit=shutdown 'touch /.stst-nocommit-once; echo 1 >/etc/stamp' '' "nocommit-once"
+rtShutdown commit=shutdown 'echo 1 >/etc/stamp' '00001 ' "after nocommit-once"
 
 # Created in the running system: -always stays in effect until removed.
 rtFresh

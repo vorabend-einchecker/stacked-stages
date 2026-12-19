@@ -467,9 +467,9 @@ Options
 | ``delta.format``   | format of the checkpoints of the root stack; only    |
 |                    | ``squashfs`` (default) so far                        |
 +--------------------+------------------------------------------------------+
-| ``fold.checksum``  | fold of the root stack compares file contents:       |
-|                    | ``auto`` (default, after ``stst commit / --force``), |
-|                    | ``on``, ``off``                                      |
+| ``fold.checksum``  | fold of the root stack compares the contents of:     |
+|                    | ``auto`` (default) the files in the checkpoints,     |
+|                    | ``on`` all files, ``off`` none (see ``rootfs.rst``)  |
 +--------------------+------------------------------------------------------+
 | ``ovl.opts``       | list of OverlayFS options; merged with the default   |
 |                    | ``redirect_dir=off``, ``metacopy=off``,              |

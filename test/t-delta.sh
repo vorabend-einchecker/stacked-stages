@@ -35,7 +35,8 @@ dlLower() {
 	touch -d '2020-01-01 00:00:00' "$1/keep/g" "$1/keep"
 }
 dlLower lower1
-dlLower lower2
+# A copy: created separately, the times could differ by a second.
+rmdir lower2 && cp -a lower1 lower2
 
 if ! mount -t tmpfs dlupper up || ! mkdir up/u up/w; then
 	testFail "upper tmpfs"

@@ -316,8 +316,8 @@ never part of a checkpoint and never folded:
 
 The exception are the signal files ``/.stst-commit-always`` and
 ``/.stst-nocommit-always``: they are committed like other files. The
-``-once`` variants are used up at the next shutdown (see `Committing the
-root`_).
+``-once`` variants act only in the session they are created in (see
+`Committing the root`_).
 
 
 Committing the root
@@ -509,14 +509,19 @@ Things to know:
   it does not fit; the changes of that session are then lost.
 * stst keeps no checksums of its own. Silent data corruption on the
   volume is a matter of the volume (RAID or similar).
-* Signal files may also be created in maintenance. They then act from the
-  next shutdown of the stacked system on, ``-once`` files only there.
-* The fold compares the contents of all files in the checkpoints. A change
-  that leaves size and time as they were is folded, too, e.g. after
-  ``cp -p`` or if the clock went back after a power loss.
-  ``fold.checksum`` in ``stst.root=`` only decides whether the fold reads
-  the rest of the root file system as well: ``auto`` (default) after
-  ``stst commit / --force``, ``on`` at every fold, ``off`` never.
+* ``-once`` signal files belong to the running session. Created in
+  maintenance, they have no effect: the next start removes them
+  (``-always`` files stay).
+* ``fold.checksum`` in ``stst.root=`` decides which file contents the fold
+  compares. ``auto`` (default): all files in the checkpoints; after ``stst
+  commit / --force`` like ``on``. ``on``: the whole root file system; this
+  finds nothing more, but reads all data once. ``off``: none, only size and
+  time.
+
+  ``off`` has a gap: a file whose content changed while size and time stayed
+  the same is not folded, and its new content is lost. This happens after
+  ``cp -p`` or ``touch -r``, but also without any intent if the clock went
+  back after a power loss.
 
 Security considerations
 -----------------------
@@ -524,9 +529,35 @@ Security considerations
 stst hardens against power loss, not against an attacker with root
 rights: root can always remount the lower layer read-write. Checking the
 integrity of the root file system is a job for other tools (signatures,
-dm-verity, IMA, AIDE and the like).
+dm-verity, IMA, AIDE and the like). Comparing files by size and time only
+has three sides for an attacker; which of them apply depends on
+``fold.checksum``. They are described openly, as effects and
+counter-measures; security by obscurity is no security.
 
-The fold commits every change in the running system, also one that hides
-behind an unchanged size and time. A manipulation made directly in the root
-file system (in maintenance, with ``stst=off`` or offline) is overwritten
-only if a checkpoint contains the same file.
+Partly locked out (``off`` only)
+   A change in the running system with the same size and time lives in
+   the upper layer. Without a checkpoint it is gone after the reboot, with
+   every setting; with one, a fold with ``off`` does not take it over. This
+   is incidental, not a promise: a change that also changes the time is
+   committed like any other, and until the fold it is part of the
+   checkpoint (visible again when a failed fold stacks it). ``auto`` and
+   ``on`` take it over.
+Hidden (all settings)
+   The fold does not find a manipulation already in the root file system
+   (written in maintenance, with ``stst=off``, through
+   ``/.stst-mnt/lower`` or offline): files that no checkpoint contains are
+   not compared with anything else. If a later legitimate checkpoint
+   contains the same file, ``auto`` and ``on`` overwrite the manipulation;
+   with ``off`` it stays if size and time are the same.
+Traces wiped (``off`` only)
+   Many attacks take detours. A manipulation with the same size and time,
+   for example of a program that grants privileges, can give an attacker
+   the rights to reach his actual goals in the running system. Those
+   further changes need no hiding; with ``commit=shutdown`` they are
+   committed as usual. With ``off``, the next regular boot takes the
+   manipulation itself back, because the fold does not take it over.
+   Afterwards the root file system shows the result, but no longer the way
+   to it. Counter-measures: ``auto`` and ``on`` take the manipulation into
+   the root file system, so it stays detectable instead of being wiped.
+   Without a checkpoint it is gone all the same, so integrity checks must
+   cover the running system, not only the root file system after a reboot.

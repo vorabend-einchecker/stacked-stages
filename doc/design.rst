@@ -865,9 +865,9 @@ fstab
 | delta.format   | ``squashfs``, später ``dir``               | ``squashfs``   | Format der Deltas; zuerst nur ``squashfs``   |
 |                |                                            |                | (Root-Stapel)                                |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
-| fold.checksum  | ``auto``, ``on``, ``off``                  | ``auto``       | Inhaltsvergleich beim Fold (``rsync``        |
-|                |                                            |                | ``--checksum``); ``auto``: nach              |
-|                |                                            |                | ``stst commit / --force``                    |
+| fold.checksum  | ``auto``, ``on``, ``off``                  | ``auto``       | Inhaltsvergleich beim Fold: Dateien in den   |
+|                |                                            |                | Deltas (nach ``--force`` das ganze Root),    |
+|                |                                            |                | das ganze Root, keiner                       |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``fsck``       | ``auto``, ``force``, ``off``               | ``auto``       | Prüfung des Träger-Dateisystems vor dem Bau  |
 |                |                                            |                | des Root-Stapels                             |
@@ -1526,8 +1526,12 @@ Namensraum
 
    Ausnahme sind die Signaldateien ``/.stst-commit-always`` und
    ``/.stst-nocommit-always``: Sie kommen ins Delta und werden gefaltet,
-   auch ihr Löschen. Die ``-once``-Varianten entfernt der Checkpoint, auch
-   aus der unteren Schicht, falls sie in der Wartung angelegt wurden.
+   auch ihr Löschen. Die ``-once``-Varianten gelten nur für eine
+   Sitzung und liegen in deren Upper; der Checkpoint entfernt sie. In der
+   Wartung angelegt, landen sie im Root-Dateisystem, wo es nichts zu
+   committen oder zu verwerfen gibt: ``stst-init`` löscht sie bei jedem
+   Start (``stacked`` und ``maint``), außer mit ``stst=off`` und auf einem
+   beschädigten Dateisystem.
 
 Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
    #. Zeitpunkt: nach ``killprocs`` und ``savecache``, vor ``mount-ro``.
@@ -1649,17 +1653,26 @@ Fold (in ``stst-init``)
    Sicht ohnehin aus ``w``; dort gibt es nichts zu übertragen. Dateien, die
    ein späteres Delta verdeckt, fallen vorher aus der Liste.
 
-   Option ``fold.checksum``: den ersten Durchgang mit Inhaltsvergleich über
-   das ganze Root führen. Das überträgt nicht mehr als der zweite
-   Durchgang, liest aber alle Daten einmal.
+   Option ``fold.checksum``, welche Inhalte der Fold vergleicht:
 
    ``auto`` (Default)
-      Nur, wenn ein wartendes Delta die Markierung ``.checksum`` trägt, also
-      von ``stst commit / --force`` kommt.
+      Die Dateien in den Deltas (zweiter Durchgang). Trägt ein wartendes
+      Delta die Markierung ``.checksum``, kommt es also von ``stst commit /
+      --force``, dann wie ``on``.
    ``on``
-      Bei jedem Fold.
+      Das ganze Root, bei jedem Fold (``--checksum`` im ersten Durchgang).
+      Überträgt nicht mehr als ``auto``, liest aber alle Daten einmal.
    ``off``
-      Nie, auch nicht nach ``--force``.
+      Keine, auch nicht nach ``--force``; nur Größe und Zeit. Hier bleibt
+      die Lücke: Eine Datei, die sich nur im Inhalt geändert hat, wird
+      übersehen, und ihre neue Fassung verschwindet mit dem Delta.
+
+   Vorgeschichte: Bis zum Feldtest verglich ``auto`` nur nach ``--force``.
+   Die Annahme war, dass Inhalte bei gleicher Größe und Zeit nur mit Absicht
+   geändert werden. Die zurückspringende Uhr widerlegt sie, und der Vergleich
+   nur der Dateien in den Deltas ist billig.
+
+   Siehe auch „Sicherheitsbetrachtung zur Schnellprüfung“ weiter unten.
 
    ``stst commit /`` auf dem Root-Stapel committet nicht sofort, sondern
    meldet einen Checkpoint für den nächsten Shutdown an; damit ist
@@ -1747,11 +1760,48 @@ Begründung der Vorgaben
      Einige Minuten Bootzeit sind im Verhältnis zu Tagen oder Monaten
      Laufzeit unerheblich und kein Diskussionsthema für den Admin.
 
-Sicherheitsbetrachtung
-   Der Fold übernimmt jede Änderung des laufenden Systems, auch eine bei
-   gleicher Größe und Zeit. Sie bleibt damit nachweisbar. Eine Manipulation
-   direkt im Root-Dateisystem (Wartung, ``stst=off``, offline) überschreibt
-   er nur, wenn ein Delta dieselbe Datei enthält.
+Sicherheitsbetrachtung zur Schnellprüfung
+   Wer Dateiinhalte ändert, ohne Größe oder Zeit zu ändern, hat entweder
+   gute Gründe oder ist ein Angreifer, wenn nicht nur die Uhr falsch ging.
+   Für einen Angreifer hat die Schnellprüfung nach Größe und Zeit drei
+   Seiten; welche davon gelten, hängt von ``fold.checksum`` ab. Die Analyse
+   steht hier offen: Sicherheit durch Verschweigen ist keine; beschrieben
+   werden Wirkungen und Gegenmittel, keine Anleitung.
+
+   Teilweise ausgesperrt (nur ``off``)
+      Ändert er im laufenden System eine Datei bei gleicher Größe und
+      Zeit, liegt die Änderung im Upper. Ohne Checkpoint ist sie nach dem
+      Neustart weg, bei jeder Einstellung. Mit Checkpoint landet sie im
+      Delta, aber der Fold übernimmt sie mit ``off`` nicht; nach dem
+      Neustart steht im Root wieder der alte Inhalt. Das ist kein Schutz,
+      den stst zusagt: Ändert er auch die Zeit, wird die Änderung wie jede
+      andere übernommen. Bis zum Fold steht sie im Delta, und nach einem
+      gescheiterten Fold ist sie über das gestapelte Delta sichtbar.
+      Mit ``auto`` und ``on`` wird sie übernommen.
+   Versteckt (alle Einstellungen)
+      Eine Manipulation, die schon im Root-Dateisystem steht (geschrieben
+      im Wartungsmodus, mit ``stst=off``, über ``/.stst-mnt/lower`` oder
+      offline), findet der Fold nicht: Dateien, die in keinem Delta
+      stecken, vergleicht er nur mit sich selbst. Enthält ein späteres,
+      legitimes Delta dieselbe Datei, überschreiben ``auto`` und ``on`` die
+      Manipulation; mit ``off`` bleibt sie bei gleicher Größe und Zeit
+      bestehen.
+   Spuren verwischt (nur ``off``)
+      Viele Angriffe laufen über Umwege. Eine Manipulation bei gleicher
+      Größe und Zeit, etwa an einem Programm, das Rechte verleiht, kann
+      einem Angreifer im laufenden System die Rechte verschaffen, mit
+      denen er seine eigentlichen Ziele erreicht. Diese weiteren
+      Änderungen braucht er nicht zu verbergen; sie werden mit
+      ``commit=shutdown`` regulär übernommen. Die Manipulation selbst
+      nimmt mit ``off`` der nächste reguläre Boot zurück, weil der Fold
+      sie nicht übernimmt. Danach steht im Root nur noch das Ergebnis, der
+      Weg dorthin ist verschwunden, und der Angreifer kann sich hinter
+      diesem Verhalten verstecken. Gegenmittel: ``auto`` oder ``on``; sie
+      übernehmen die Manipulation ins Root und lassen sie damit
+      nachweisbar bleiben, statt sie zu tilgen. Ohne Checkpoint
+      verschwindet sie trotzdem, deshalb müssen Prüfungen der Integrität
+      das laufende System erfassen, nicht nur das Root nach einem
+      Neustart.
 
    stst härtet gegen Stromausfall, nicht gegen Angreifer mit
    root-Rechten: root kann die untere Schicht jederzeit beschreibbar
