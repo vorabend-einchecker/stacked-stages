@@ -281,11 +281,11 @@ if rtBoot 'ro stst.root=store=plain,commit=manual'; then
 fi
 
 # fold.checksum=off: size and time only.
-rtScript="$(echo "$rtSame" | sed 's/FILE/quiet/g; s/2222/3333/g'); echo off >/etc/new; $rtCheckpoint"
+rtScript="$(echo "$rtSame" | sed 's/FILE/quiet/g; s/2222/3333/g'); echo other >/etc/new; $rtCheckpoint"
 rtBoot 'stst.root=store=plain' && assertEq '00001 ' "$(rtDeltas)" "fold.checksum=off: delta"
 rtScript=
 if rtBoot 'stst.root=store=plain,commit=manual,fold.checksum=off'; then
-	assertEq off "$(cat "$rtFake/etc/new")" "fold.checksum=off: folded"
+	assertEq other "$(cat "$rtFake/etc/new")" "fold.checksum=off: folded"
 	assertEq 2222 "$(cat "$rtFake/etc/quiet")" "fold.checksum=off: same size and time left out"
 fi
 
