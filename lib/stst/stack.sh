@@ -69,6 +69,13 @@ stackSetup() {
 	fi
 	# Format of the deltas of the root stack (checkpoint); squashfs only so
 	# far, a directory format may follow.
+	case ${STST_FSCK:-$ststDef_fsck} in
+	auto | force | off) ;;
+	*)
+		eerror "Invalid fsck value: '$STST_FSCK' (auto, force, off)"
+		return 1
+		;;
+	esac
 	case ${STST_FOLD_CHECKSUM:-$ststDef_fold_checksum} in
 	auto | on | off) ;;
 	*)
@@ -650,6 +657,8 @@ stackInfo() {
 		stackPrint generation "plain (in place)"
 		# Checkpoint requested with stst commit (once or force).
 		[ -r "$stackRun/commit" ] && stackPrint requested "$(cat "$stackRun/commit")"
+		# Result of the check by stst-init.
+		[ -r "$stackRun/fsck" ] && stackPrint fsck "$(cat "$stackRun/fsck")"
 		# Deltas of the root stack waiting for the fold at the next boot.
 		stackPrint deltas "$(for g in "$stackLower"/.stst-delta.[0-9]*; do
 			[ -f "$g" ] && printf '%s ' "${g##*.}"

@@ -1,0 +1,50 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh
+# The variables are evaluated by openrc-run.
+# shellcheck disable=SC2034
+#
+# stst - Stacked Stages, result of the check of the root file system
+#
+# With an active root stack, stst-init checks the root file system, and the
+# fsck service of OpenRC cannot see it any more. This service only tells
+# OpenRC the result: it fails if there are errors that could not be
+# repaired. Nothing depends on it by default, so the system still comes up;
+# see doc/rootfs.rst, "Checking the root file system".
+#
+# Without a root stack it has nothing to report and starts: OpenRC checks
+# the root file system itself then.
+#
+#   rc-update add stst-fsck boot
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+description="Report the result of the file system check of stst-init"
+
+depend() {
+	before fsck localmount
+}
+
+STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
+# shellcheck source=../lib/stst/core.sh
+. "$STST_LIBDIR/core.sh"
+# shellcheck source=../lib/stst/config.sh
+. "$STST_LIBDIR/config.sh"
+# shellcheck source=../lib/stst/stack.sh
+. "$STST_LIBDIR/stack.sh"
+
+start() {
+	local name
+	ststProg=$RC_SVCNAME
+	coreMsgInit
+	name=$(stackRecordFindTarget /) || return 0
+	case $(cat "${STST_RUN:-$ststDefRun}/$name/fsck" 2>/dev/null) in
+	failed)
+		eerror "The root file system has errors that could not be repaired."
+		eerror "It stays read-only. Changes are in the RAM only, there is no commit at shutdown."
+		return 1
+		;;
+	unable) ewarn "The root file system could not be checked, see dmesg" ;;
+	repaired) ewarn "The root file system has been repaired, see dmesg" ;;
+	esac
+	return 0
+}
