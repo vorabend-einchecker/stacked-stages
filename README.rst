@@ -5,13 +5,26 @@ stacked-stages (``stst``)
 *Easy-to-manage, power-loss-safe root and data filesystems for Linux –
 with optional compression and optional speedup.*
 
-.. note::
+.. warning::
 
-   **Status: early development.** The first stage ("Fundament") covers
-   SquashFS generations with a tmpfs upper for subtrees such as
-   ``/usr/src``, managed by OpenRC. The root filesystem is not supported
-   yet. The design document is written in German:
-   `doc/design.rst <doc/design.rst>`_.
+   **Under development, not released yet.** The interface is not stable,
+   in particular the configuration: options, kernel parameters, defaults
+   and file formats can change in incompatible ways at any time, without a
+   transition period. Field tests are still to come. Read the commit
+   messages before you update, and keep a backup.
+
+Status
+======
+
+* Subtrees such as ``/usr/src``: SquashFS generations with a tmpfs upper,
+  from ``fstab`` or as OpenRC service (`doc/usage.rst <doc/usage.rst>`_).
+* Root filesystem: overlay with a tmpfs upper, commit at shutdown, check of
+  the filesystem at boot (`doc/rootfs.rst <doc/rootfs.rst>`_).
+* Tested on Alpine Linux, in a virtual machine (simulated power losses,
+  damaged filesystems) and on a Raspberry Pi. The root filesystem is not
+  tested on Gentoo yet.
+* The design document is written in German:
+  `doc/design.rst <doc/design.rst>`_.
 
 Idea
 ====
@@ -47,10 +60,11 @@ Repository layout
 
 ::
 
-   doc/          design document
+   doc/          user guides and design document
+   openrc/       OpenRC services
    sbin/stst     multicall frontend: stst, mount.stst, umount.stst, stst-init
-   lib/stst/     core library and plugins (store/, upper/, ptr/)
-   test/         test runner and tests
+   lib/stst/     core library and plugins (store/, upper/, ptr/, fsck/)
+   test/         test runner and tests, test/power/: virtual machine
 
 Installation and use
 ====================
@@ -58,7 +72,8 @@ Installation and use
 ::
 
    make install        # /sbin/stst, mount.stst, umount.stst, /usr/lib/stst,
-                       # /etc/init.d/stst
+                       # /etc/init.d/stst, stst-shutdown, stst-checkpoint,
+                       # stst-fsck
 
 A stack is managed either by mount or by OpenRC:
 
@@ -99,7 +114,8 @@ Running the tests
    STST_SHELL="busybox ash" sh test/run.sh
 
 ``STST_FAULT=<step>`` aborts at a named step of a transaction; the crash
-tests are built on this.
+tests are built on this. Power losses and damaged filesystems are tested
+in a virtual machine, see `test/power/README.rst <test/power/README.rst>`_.
 
 License
 =======
