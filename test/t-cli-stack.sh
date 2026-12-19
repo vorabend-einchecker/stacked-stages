@@ -76,11 +76,26 @@ assertEq B "$(cat "$clBase/target/file")" "content after commit"
 assertStatus 0 "commit --force" clRun commit src --force
 assertEq 00003 "$(clInfo current)" "commit --force"
 assertStatus 1 "unknown option" clRun commit src --doesnotexist
+for clFlag in --one-fs --one-filesystem --cross-fs --cross-filesystem; do
+	mkdir -p "$clBase/target/sub"
+	mount -t tmpfs clsub "$clBase/target/sub" && echo x >"$clBase/target/sub/x"
+	assertStatus 0 "commit $clFlag" clRun commit src "$clFlag" --force
+	clFound=one
+	[ ! -e "$clBase/target/sub/x" ] || clFound=cross
+	case $clFlag in
+	*$clFound*) ;;
+	*) testFail "commit $clFlag acts like $clFound" ;;
+	esac
+done
+rm -r "$clBase/target/sub"
+assertStatus 0 "commit without sub" clRun commit src
+clGen=$(clInfo current)
+assertStatus 1 "discard takes no file system option" clRun discard src --one-fs
 
 echo C >"$clBase/target/file"
 assertStatus 0 "discard" clRun discard src
 assertEq B "$(cat "$clBase/target/file")" "discard discards"
-assertEq 00003 "$(clInfo current)" "discard does not commit"
+assertEq "$clGen" "$(clInfo current)" "discard does not commit"
 
 assertStatus 0 "validate" clRun validate src
 assertStatus 0 "gc" clRun gc src

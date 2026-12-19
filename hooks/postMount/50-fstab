@@ -1,0 +1,41 @@
+#!/bin/sh
+#
+# stst hook: mount the file systems below the stack again
+#
+# stst commit and stst discard unmount everything below the stack. This hook
+# mounts again what /etc/fstab has there, except noauto entries. At boot,
+# the init system does that.
+#
+# SPDX-License-Identifier: GPL-2.0-only
+
+case $STST_ACTION in
+commit | discard) ;;
+*) exit 0 ;;
+esac
+
+# isMounted <mount point as in fstab>: both files escape a space as \040.
+isMounted() {
+	while read -r _ _ _ _ mounted _; do
+		[ "$mounted" != "$1" ] || return 0
+	done </proc/self/mountinfo
+	return 1
+}
+
+rc=0
+while read -r source target type options _; do
+	case $source in
+	'' | '#'*) continue ;;
+	esac
+	case $target in
+	"$STST_TARGET"/*) ;;
+	*) continue ;;
+	esac
+	case ,$options, in
+	*,noauto,*) continue ;;
+	esac
+	isMounted "$target" && continue
+	path=$(printf '%b' "$(printf '%s' "$target" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+	echo "Mounting $path ($type)"
+	mount "$path" </dev/null || rc=1
+done </etc/fstab
+exit $rc
