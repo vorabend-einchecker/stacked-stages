@@ -51,11 +51,10 @@ This installs ``/sbin/stst`` with the helpers ``mount.stst``,
 ``umount.stst`` and ``stst-init``, the library in ``/usr/lib/stst``, the
 init scripts ``/etc/init.d/stst``, ``/etc/init.d/stst-shutdown`` and
 ``/etc/init.d/stst-checkpoint``, the directories for hooks in
-``/etc/stst/hooks`` (see `Hooks`_), and the empty directory ``/.stst-mnt`` for the root stack. stst
-needs the kernel modules ``loop``, ``squashfs``
-and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
-(package ``squashfs-tools``) and ``fuser``; committing the root stack also
-needs ``rsync``.
+``/etc/stst/hooks`` (see `Hooks`_), and the empty directory ``/.stst-mnt``
+for the root stack. stst needs the kernel modules ``loop``, ``squashfs`` and
+``overlay`` and the tools ``mksquashfs``/``unsquashfs`` (package
+``squashfs-tools``); committing the root stack also needs ``rsync``.
 
 
 Sources and the store location
@@ -298,8 +297,8 @@ output goes to a terminal, e.g. the console at shutdown (option
    [=========================================-      ] 41321/52130  79%
     *   Building generation 00004 ...                                    [ ok ]
 
-A commit is refused while the stack is in use (checked with
-``fuser -m``). By default only one generation is kept (``keep=1``); the
+A commit is refused while the stack is in use, e.g. by an open file. While the
+generation is built, the mount point shows the old one, read-only. By default only one generation is kept (``keep=1``); the
 previous one is removed once the new one is validated.
 
 
@@ -311,7 +310,7 @@ by hand that works, as configuration. It only prints; redirect the
 output where it belongs::
 
    # stst export-as fstab kernel-src
-   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=stacked,commit=shutdown,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
+   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=stacked,commit=shutdown,commit.fs=one,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
 
    # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
    # cat /etc/conf.d/stst.kernel-src
@@ -367,11 +366,13 @@ unmount (shutdown or ``umount.stst``):
    before the build, never part of a generation.
 ``.stst-commit-always``
    Commit at every unmount. It is committed itself and stays in effect
-   as long as it is in the generation; delete it and commit to end it.
+   until it is deleted.
 ``.stst-nocommit-once``
    No commit at the next unmount, also with ``commit=shutdown``.
 ``.stst-nocommit-always``
-   No commit at unmount, as long as it is in the generation.
+   No commit at unmount until it is deleted. The file itself needs a
+   commit, too, otherwise it is gone after the unmount: create it, then
+   ``stst commit <name>``.
 
 A commit request wins over a no-commit request. Without other changes,
 no new generation is built. Only files owned by root count; set
@@ -386,37 +387,70 @@ no new generation is built. Only files owned by root count; set
 Hooks
 =====
 
-Hooks are your own programs at fixed points of a commit: executable files
-in ``/etc/stst/hooks/<hook>/`` (option ``hookdir``), run in the order of
-their names. ``make install`` creates these directories with a short
-``README.rst`` in each.
+Hooks are your own programs at fixed points: executable files in
+``/etc/stst/hooks/<hook>/`` (option ``hookdir``), run in the order of their
+names. ``make install`` creates these directories. The ``README.rst`` in each
+tells what the hook is for; ``/etc/stst/hooks/README.rst`` describes order and
+environment.
 
-``preCommit``
-   Before a new generation is built; all stacks except the root stack.
-``preCheckpoint``
-   Before the changes of the root stack are saved at shutdown.
+Mounting
+   ``preMount``, the stack is mounted, then one of ``postMount``,
+   ``onDegraded`` (only the read-only generation) and ``onMountFail``.
+Unmounting
+   ``preUmount``; ``preDiscard``, if changes are thrown away; with a requested
+   commit ``preCommit``, the commit and ``postCommit``; the stack is
+   unmounted, ``postUmount``.
+``stst commit`` and ``stst discard``
+   Unmounting, then mounting, with all these hooks.
+The root stack
+   Only ``preCheckpoint``, at shutdown.
 
-They run whenever a commit is due, also without any changes so far: a hook
-may create or remove files in the stack, and they become part of the
-commit. A hook that writes every time causes a commit every time. Without a
-commit (``commit=manual``, ``.stst-nocommit-once``), no hook runs.
+Use the variables from the environment for the content of a stack:
+``$STST_TARGET``, but ``$STST_VIEW`` in ``postCommit``, where the stack has
+already left its mount point.
 
-An exit code other than 0 prevents the commit: the root stack then loses the changes since the last boot; any other stack
-stays mounted with its changes, which are lost if the system goes down.
+A hook cannot stop anything; if it fails, there is a warning. stst itself may
+still refuse to go on, e.g. because the stack is in use. The stack then stays
+mounted, and nothing undoes what ``preUmount`` did.
 
-A hook finds ``STST_HOOK``, ``STST_NAME``, ``STST_SOURCE``,
-``STST_TARGET`` and ``STST_OPTIONS`` in its environment. Files with other
-characters than letters, digits, ``-`` and ``_`` in their names are
-skipped, e.g. ``50-clean.bak``.
+``make install`` also installs two hooks. To switch one off: ``chmod -x`` (the
+next ``make install`` switches it on again).
 
-``preCheckpoint/50-openrc-deptree`` (installed)
+``postMount/50-fstab``
+   After ``stst commit`` and ``stst discard``, mounts the file systems again
+   that ``/etc/fstab`` has below the stack, except ``noauto`` entries.
+``preCheckpoint/50-openrc-deptree``
    Removes the saved dependency cache of OpenRC if it is damaged, e.g.
    because the upper stage was full. Otherwise the next boot could come up
-   without services. To switch it off: ``chmod -x`` (the next
-   ``make install`` switches it on again).
-``preCheckpoint/90-refuse-full-upper`` (in ``examples/hooks``)
-   Refuses the checkpoint if the upper stage is full. Only for systems
-   that rather lose all changes than keep a truncated file.
+   without services.
+
+
+Other file systems below a stack
+================================
+
+A file system mounted below a stack, also a bind mount, hides a part of it.
+``commit.fs`` decides what goes into the new generation:
+
+``one`` (default)
+   The stack itself, including what the other file system hides.
+``cross``
+   What you see: the content of the other file system instead of what it hides.
+
+``stst commit`` and ``stst init`` take ``--one-fs`` or ``--cross-fs`` (also
+``--one-filesystem``, ``--cross-filesystem``) for a single case::
+
+   # stst commit portage --cross-fs
+
+Either way, stst unmounts these file systems together with the stack and prints
+their names. After ``stst commit`` and ``stst discard``, only those in
+``/etc/fstab`` come back (hook ``postMount/50-fstab``).
+
+* Changes in the other file system do not count as changes of the stack: with
+  ``cross``, use ``--force`` to commit them.
+* With ``cross``, a ``preUmount`` hook must not unmount them.
+* Another stst stack below is not unmounted; stst refuses to go on and names the
+  command. Its changes are yours to commit or discard, also in ``preUmount`` or
+  ``preDiscard``.
 
 
 Options
@@ -437,6 +471,9 @@ Options
 |                    | merged with the default ``mode=0755``                |
 +--------------------+------------------------------------------------------+
 | ``commit``         | ``shutdown`` (default) or ``manual``                 |
++--------------------+------------------------------------------------------+
+| ``commit.fs``      | ``one`` (default) or ``cross``: other file systems   |
+|                    | below the stack, see above                           |
 +--------------------+------------------------------------------------------+
 | ``keep``           | generations to keep (default 1)                      |
 +--------------------+------------------------------------------------------+
@@ -465,9 +502,9 @@ Options
 | ``delta.format``   | format of the checkpoints of the root stack; only    |
 |                    | ``squashfs`` (default) so far                        |
 +--------------------+------------------------------------------------------+
-| ``fold.checksum``  | fold of the root stack compares file contents:       |
-|                    | ``auto`` (default, after ``stst commit / --force``), |
-|                    | ``on``, ``off``                                      |
+| ``fold.checksum``  | fold of the root stack compares the contents of:     |
+|                    | ``auto`` (default) the files in the checkpoints,     |
+|                    | ``on`` all files, ``off`` none (see ``rootfs.rst``)  |
 +--------------------+------------------------------------------------------+
 | ``ovl.opts``       | list of OverlayFS options; merged with the default   |
 |                    | ``redirect_dir=off``, ``metacopy=off``,              |
@@ -500,9 +537,11 @@ The stack is mounted read-only only
    The store has no usable ``current`` pointer. ``stst info`` lists
    pointers and generations; nothing is changed automatically.
 
-"is in use, refusing to commit"
-   A process uses the stack (see ``fuser -vm /usr/src``). Stop it and
-   try again.
+"is in use"
+   A process uses the stack: an open file, a running program or a working
+   directory. Stop it and try again; nothing is committed or lost.
+   ``fuser -vm /usr/src`` (package ``psmisc``) helps to find it, but sees open
+   files on OverlayFS only with ``xino=on`` in ``ovl.opts``.
 
 "The overlay ... is not mounted, but the upper stage holds changes"
    See the warning in `Unmounting`_.

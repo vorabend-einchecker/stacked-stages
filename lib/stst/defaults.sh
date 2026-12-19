@@ -38,6 +38,7 @@ upper.path     -                                     ifset
 lower          -                                     ifset
 mode           stacked                               always
 commit         shutdown                              always
+commit.fs      one                                   always
 keep           1                                     always
 gc             auto                                  always
 validate       build                                 always

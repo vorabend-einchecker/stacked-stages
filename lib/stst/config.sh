@@ -27,7 +27,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 # Options of the option string, in canonical order.
-configOpts='name store upper upper.opts upper.path lower mode commit keep gc'
+configOpts='name store upper upper.opts upper.path lower mode commit commit.fs keep gc'
 configOpts="$configOpts validate onerror hookdir ptr squashfs.comp"
 configOpts="$configOpts squashfs.opts delta.format fold.checksum fsck ovl.opts signal.owner progress"
 
@@ -43,7 +43,8 @@ configInternal='STST_LIBDIR STST_FUNCTIONS STST_FAULT STST_CONFDIR STST_RCCONF'
 configInternal="$configInternal STST_FSTAB STST_MOUNTINFO STST_VERSION STST_SHELL"
 configInternal="$configInternal STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS"
 configInternal="$configInternal STST_FSTAB_OPTS STST_MANAGED_BY STST_DEFINED_BY"
-configInternal="$configInternal STST_HOOK STST_GEN STST_RUNSIZE STST_RUN"
+configInternal="$configInternal STST_HOOK STST_ACTION STST_GEN STST_GEN_FILE STST_GEN_OLD"
+configInternal="$configInternal STST_RESULT STST_DISCARDED STST_VIEW STST_RUNSIZE STST_RUN"
 configInternal="$configInternal STST_STOREDIR STST_SOURCE_SPEC"
 
 # configIsStackName <name>
