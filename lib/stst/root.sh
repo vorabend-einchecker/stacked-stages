@@ -130,9 +130,10 @@ rootInactive() {
 
 # --- Deltas: fold at boot, checkpoint at shutdown -----------------------
 
-# Signal files are user data of the stack root; all other names /.stst-*
-# belong to stst and never go into a delta.
-rootSignalNames='.stst-commit-once .stst-commit-always .stst-nocommit-once .stst-nocommit-always'
+# The -always signal files are user data of the stack root; all other names
+# /.stst-* belong to stst or to one session (-once) and never go into a
+# delta. deltaRsyncRun has the same list.
+rootSignalNames='.stst-commit-always .stst-nocommit-always'
 
 # rootDeltas <dir>: complete deltas in <dir>, oldest first.
 rootDeltas() {
@@ -231,19 +232,29 @@ rootFoldUmount() {
 	umount "$rootMnt" 2>/dev/null
 }
 
-# rootFoldChecksum <fold.checksum>: compare file contents in this fold?
-# auto: if a pending delta comes from stst commit --force (marker
-# /.stst-delta.<seq>.checksum, written by the checkpoint).
+# rootFoldChecksum <fold.checksum>: print which file contents this fold
+# compares: all, files (those in the deltas) or none (size and time only).
+# auto: files; all if a pending delta comes from stst commit --force
+# (marker /.stst-delta.<seq>.checksum, written by the checkpoint).
 rootFoldChecksum() {
 	local d
 	case $1 in
-	on) return 0 ;;
-	off) return 1 ;;
+	on)
+		echo all
+		return
+		;;
+	off)
+		echo none
+		return
+		;;
 	esac
 	for d in $(rootDeltas /); do
-		[ -e "$d.checksum" ] && return 0
+		if [ -e "$d.checksum" ]; then
+			echo all
+			return
+		fi
 	done
-	return 1
+	echo files
 }
 
 # rootFoldRsync: select the rsync for the fold, before anything is changed.
@@ -274,12 +285,19 @@ rootFoldTo=
 rootFoldBegun=
 # /proc is excluded: rsync would copy the attributes of the mounted one.
 rootFoldRun() {
+	local d
 	rootFoldBegun=1
-	if [ -n "$rootFoldSum" ]; then
-		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc --checksum
-	else
-		deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" --exclude=/proc
-	fi || return 1
+	set -- --exclude=/proc
+	[ "$rootFoldSum" != all ] || set -- "$@" --checksum
+	deltaFold "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" "$@" || return 1
+	if [ "$rootFoldSum" = files ]; then
+		set --
+		for d in $(rootDeltas /); do
+			set -- "$@" "$rootMnt/${d##*/}"
+		done
+		deltaFoldFiles "$rootFoldFrom" "$rootFoldTo" "$rootFoldTo/.stst-tmp" \
+			"$rootMnt/view" "$@" || return 1
+	fi
 	faultPoint foldDone
 	if [ "${STST_FAULT_FAIL:-}" = fold ]; then
 		eerror "Fault injected: fold fails"
@@ -314,9 +332,8 @@ rootFold() {
 	for m in /.stst-delta.*.checksum; do
 		[ -e "$m" ] && [ ! -e "${m%.checksum}" ] && rm -f "$m"
 	done
-	rootFoldSum=
-	if rootFoldChecksum "$1"; then
-		rootFoldSum=1
+	rootFoldSum=$(rootFoldChecksum "$1")
+	if [ "$rootFoldSum" = all ]; then
 		einfo "Comparing file contents (fold.checksum=$1), reading the whole root file system"
 	fi
 	rc=0
@@ -492,7 +509,7 @@ rootDidRo=
 rootBound=
 rootMovedParts=
 rootRunMounted=
-# Fold with content comparison (rsync --checksum).
+# Content comparison in the fold (see rootFoldChecksum).
 rootFoldSum=
 rootFoldRo=
 # Deltas stacked as lower layers after a failed fold: mount points below
@@ -730,6 +747,26 @@ rootRestart() {
 	exec "$0" "$@"
 }
 
+# rootSignalsDrop: the -once signal files belong to one session and live in
+# its upper. Found in the root file system, they come from a maintenance,
+# where there is nothing to commit. Every start removes them.
+rootSignalsDrop() {
+	[ -e /.stst-commit-once ] || [ -e /.stst-nocommit-once ] || return 0
+	rootStep "Removing -once signal files from the root file system" rootSignalsDropFiles
+}
+rootSignalsDropFiles() {
+	local ro rc
+	ro=
+	if ! rootIsRw /; then
+		mount -n -o remount,rw / || return 1
+		ro=1
+	fi
+	rm -f /.stst-commit-once /.stst-nocommit-once && sync
+	rc=$?
+	rootFoldRestoreRo "$ro"
+	return $rc
+}
+
 # rootFoldRestoreRo <flag>: read-only again, if it was before the fold.
 rootFoldRestoreRo() {
 	[ -z "$1" ] || mount -n -o remount,ro / ||
@@ -817,7 +854,10 @@ rootMain() {
 		# Error mode: nothing writes to the damaged file system.
 		! rootFoldPending ||
 			ewarn "No fold into a damaged root file system, the deltas stay"
-	elif rootFoldPending; then
+	else
+		rootSignalsDrop
+	fi
+	if [ "$fsckResult" != failed ] && rootFoldPending; then
 		if [ -n "$(rootDeltas /)" ]; then
 			einfo "Folding pending deltas into the root file system"
 		else

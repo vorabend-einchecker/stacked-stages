@@ -59,19 +59,70 @@ deltaBuild() {
 #                    fold takes them for complete. Needs rsync 3.2.4.
 #   -x               the view and the tree have no submounts; a safeguard
 deltaRsync=rsync
+deltaFsync=
 deltaFold() {
-	local view tree tmp fsync
+	local view tree tmp
 	view=$1
 	tree=$2
 	tmp=$3
 	shift 3
-	fsync=--fsync
+	deltaFsync=--fsync
 	# shellcheck disable=SC2086
 	if ! $deltaRsync --help 2>/dev/null | grep -q -e --fsync; then
 		ewarn "rsync without --fsync (older than 3.2.4): a power loss during the fold can damage files"
-		fsync=
+		deltaFsync=
 	fi
+	deltaRsyncRun "$tmp" -x --delete --force "$@" "$view/" "$tree/"
+}
+
+# deltaRsyncRun <tmp> <rsync argument>...: what both passes have in common.
+# The -always signal files belong to the stack and are folded.
+deltaRsyncRun() {
+	local tmp
+	tmp=$1
+	shift
 	# shellcheck disable=SC2086
-	$deltaRsync $fsync -aHAXx --numeric-ids --delete --force \
-		--temp-dir="$tmp" --exclude='/.stst-*' "$@" "$view/" "$tree/"
+	$deltaRsync $deltaFsync -aHAX --numeric-ids --temp-dir="$tmp" \
+		--include='/.stst-commit-always' --include='/.stst-nocommit-always' \
+		--exclude='/.stst-*' "$@"
+}
+
+# deltaFoldFiles <view> <tree> <tmp> <view here> <mounted delta>...
+#
+# Second pass, after deltaFold. rsync compares size and time there and
+# misses a file that was changed without a change of both (squashfs keeps
+# whole seconds only; a clock can go back after a power loss). This pass
+# compares the contents, but only of the files in the deltas: all others
+# the view shows from the tree itself. <view here> is <view> as seen by
+# this shell; the first three paths are as $deltaRsync sees them.
+deltaFoldFiles() {
+	local view tree tmp here d
+	view=$1
+	tree=$2
+	tmp=$3
+	here=$4
+	shift 4
+	for d in "$@"; do
+		deltaFiles "$here" "$d"
+	done | deltaRsyncRun "$tmp" --checksum --from0 --files-from=- "$view/" "$tree/"
+}
+
+# deltaFiles <view> <mounted delta>: the regular files of the delta that the
+# view shows under the same path, each ending with a null byte. A later
+# delta may have removed a file, or replaced a directory above it by a file
+# or a link; rsync would fail or follow the link.
+deltaFiles() {
+	(
+		view=$(cd -P "$1" && pwd) && cd "$2" || exit 1
+		# shellcheck disable=SC2016
+		find . -type f -exec sh -c '
+			view=$1
+			shift
+			for f in "$@"; do
+				f=${f#.}
+				dir=$view${f%/*}
+				cd -P "$dir" 2>/dev/null && [ "$PWD" = "$dir" ] || continue
+				[ -f "$view$f" ] && [ ! -L "$view$f" ] && printf "%s\0" "${f#/}"
+			done' sh "$view" {} +
+	)
 }
