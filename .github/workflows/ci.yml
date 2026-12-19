@@ -72,6 +72,8 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -v /tmp/pw:/out alpine:latest /src/test/power/build.sh /src /out
       - name: Power failures (${{ matrix.fs }})
         run: sudo python3 test/power/powerloss.py /tmp/pw --fs ${{ matrix.fs }} --cuts 25
+      - name: File system check (${{ matrix.fs }})
+        run: sudo python3 test/power/fsck.py /tmp/pw --fs ${{ matrix.fs }}
       - name: Consoles of failed cases
         if: failure()
         run: sudo sh -c 'tail -n 60 /tmp/pw/*.log'

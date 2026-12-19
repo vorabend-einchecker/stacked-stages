@@ -23,7 +23,7 @@ pwApk() {
 	cp -r /etc/apk/keys /etc/apk/repositories "$to/etc/apk/"
 	apk --root "$to" --initdb --no-cache --no-scripts add "$@" >/dev/null
 }
-pwApk "$root" alpine-baselayout busybox rsync squashfs-tools
+pwApk "$root" alpine-baselayout busybox rsync squashfs-tools f2fs-tools e2fsprogs
 chroot "$root" /bin/busybox --install -s
 pwApk "$out/kernel" linux-virt busybox-static busybox
 
@@ -79,6 +79,7 @@ cp -r "$src/lib/stst" "$root/usr/lib/stst"
 install -m 0755 "$src/sbin/stst" "$root/sbin/stst"
 ln -sf stst "$root/sbin/stst-init"
 install -D -m 0755 "$src/openrc/stst-checkpoint.initd" "$root/etc/init.d/stst-checkpoint"
+install -m 0755 "$src/openrc/stst-fsck.initd" "$root/etc/init.d/stst-fsck"
 install -m 0755 "$src/test/power/init.sh" "$root/testinit"
 mkdir -p "$root/.stst-mnt" "$root/data"
 i=0

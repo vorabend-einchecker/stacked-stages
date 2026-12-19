@@ -44,6 +44,18 @@ As root, with QEMU, ``f2fs-tools`` or ``e2fsprogs``, Python 3 and Docker::
 ``--seed``. With access to ``/dev/kvm``, a boot takes a few seconds, without
 it up to a minute. The consoles of failed cases are in the build directory.
 
+File system check
+=================
+
+``fsck.py`` uses the same virtual machine for the check of the root file
+system by ``stst-init``::
+
+   test/power/fsck.py /tmp/pw --fs f2fs
+
+It boots disks with a damaged file system: repaired (f2fs without, ext4 with
+a reboot), requested with ``/forcefsck`` or on the kernel command line, not
+repairable (error mode: nothing may write to the disk), and not possible.
+
 Limits
 ======
 

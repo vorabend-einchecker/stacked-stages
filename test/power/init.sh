@@ -4,6 +4,7 @@
 #
 #   change   change the system, take a checkpoint, power off
 #   verify   report the state, power off
+#   request  create /forcefsck, shut down without a commit, power off
 #
 # Everything for the test driver goes to the console with the prefix "PW ".
 #
@@ -45,21 +46,39 @@ pwChange() {
 	rm /tmp/new
 }
 
+# pwService <service>: run start of one of the services, as at shutdown.
+pwService() {
+	RC_SVCNAME=$1 RC_GOINGDOWN=YES sh -c '
+		yesno() { [ "$1" = YES ]; }
+		. "/etc/init.d/$RC_SVCNAME"
+		start'
+}
+
 mode=$(sed 's/.*pwdo=\([a-z]*\).*/\1/' /proc/cmdline)
 echo "PW init $mode"
 grep -q ' / overlay ' /proc/mounts && echo "PW stack yes" || echo "PW stack no"
 [ -d /run ] && mkdir -p /run/pw
+echo "PW fsck $(cat /run/stst/root/fsck)"
+pwService stst-fsck
+echo "PW service $?"
+[ -e /forcefsck ] && echo "PW forcefsck stack"
+[ -e /.stst-mnt/lower/forcefsck ] && echo "PW forcefsck lower"
+rm -f /forcefsck # like the service root of OpenRC
+echo "PW links $(stat -c %h /data/d4/f4)"
 case $mode in
 change)
 	echo "PW before $(pwHash / /run/pw/a)"
 	pwChange
 	echo "PW after $(pwHash / /run/pw/b)"
 	echo "PW checkpoint start"
-	RC_SVCNAME=stst-checkpoint RC_GOINGDOWN=YES sh -c '
-		yesno() { [ "$1" = YES ]; }
-		. /etc/init.d/stst-checkpoint
-		start'
+	pwService stst-checkpoint
 	echo "PW checkpoint $?"
+	;;
+request)
+	: >/forcefsck
+	pwService stst-checkpoint
+	echo "PW checkpoint $?"
+	[ -e /.stst-mnt/lower/forcefsck ] && echo 'PW requested /.stst-mnt/lower/forcefsck'
 	;;
 verify)
 	echo "PW visible $(pwHash / /run/pw/v)"
