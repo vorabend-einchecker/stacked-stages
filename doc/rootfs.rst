@@ -384,7 +384,7 @@ reboot:
 | A reboot               | keeps the changes            | discards the changes         |
 +------------------------+------------------------------+------------------------------+
 | To get the other       | ``/.stst-nocommit-once``     | ``stst commit /`` or         |
-| behaviour once         | (file)                       | ``/.stst-commit-once``       |
+| behaviour once         | or ``stst discard /``        | ``/.stst-commit-once``       |
 +------------------------+------------------------------+------------------------------+
 | What is kept           | everything since the last    | only what was asked for;     |
 |                        | boot, also log files and     | at that time also everything |
@@ -425,7 +425,21 @@ In ``stst.mode=maint``:
    with the changes; ``stst info /`` shows it. Signal files work as for
    other stacks: ``touch /.stst-commit-once`` commits at the next
    shutdown, ``/.stst-nocommit-once`` suppresses one checkpoint, the
-   ``-always`` variants act at every shutdown. A commit request wins.
+   ``-always`` variants act at every shutdown. Among the signal files, a
+   commit request wins.
+
+   ``stst discard /`` requests the opposite: the next shutdown saves nothing.
+   All changes since the last boot are gone after the reboot, not only the
+   latest ones; until then they stay in effect, and in the RAM. This includes
+   new generations of other stacks, if their store is in the root stack and
+   not on a file system of its own. To get rid of a package you have just
+   installed::
+
+      stst discard /
+      reboot
+
+   The last of ``stst commit /`` and ``stst discard /`` counts. Both win over
+   ``commit=`` and all signal files.
 #. Enable the service, in the shutdown runlevel::
 
       rc-update add stst-checkpoint shutdown

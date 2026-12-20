@@ -410,6 +410,43 @@ if rtBoot 'stst.root=store=plain,commit=manual'; then
 	assertEq '00001 ' "$(rtDeltas)" "empty force: delta written"
 fi
 
+# stst discard is a request, too: nothing changes while the system runs, and
+# the next shutdown saves nothing. umount.stst refuses the root stack, with
+# every commit=. (umount / would only make the overlay read-only.)
+# rtKept <description>: the stack is still complete.
+rtKept() {
+	assertEq 'overlay,rw tmpfs,rw' "$(tr '\n' ' ' <"$rtRes/mounts" | sed 's/ $//')" "$1: still mounted"
+	assertEq yes "$(cat "$rtRes/rw" 2>/dev/null)" "$1: still writable"
+	grep -q '^managed-by *stst-init$' "$rtRes/info-req" || testFail "$1: stst info: $(cat "$rtRes/info-req")"
+}
+rtLook='awk '\''$5 == "/" || $5 == "/.stst-mnt/rw" { for (i = 7; $i != "-"; i++); split($(i + 3), o, ","); print $(i + 1) "," o[1] }'\'' /proc/self/mountinfo | sort >/results/mounts
+echo x >/etc/rw && echo yes >/results/rw
+/src/sbin/stst info / >/results/info-req'
+rtFresh
+rtScript="echo x >/etc/pkg; /src/sbin/stst discard /; echo \"\$?\" >/results/status
+$rtLook
+[ -e /etc/pkg ] && echo yes >/results/pkg
+$rtCheckpoint"
+if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+	assertEq 0 "$(cat "$rtRes/status")" "discard: status"
+	rtKept "discard"
+	assertEq yes "$(cat "$rtRes/pkg" 2>/dev/null)" "discard: changes stay until the shutdown"
+	grep -q '^requested *discard$' "$rtRes/info-req" || testFail "discard: stst info: $(cat "$rtRes/info-req")"
+	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "discard: service"
+	assertEq '' "$(rtDeltas)" "discard: no delta"
+fi
+for rtMode in shutdown manual; do
+	rtFresh
+	rtScript="echo x >/etc/pkg; ln -s /src/sbin/stst /tmp/umount.stst
+/tmp/umount.stst /; echo \"\$?\" >/results/status
+$rtLook"
+	if rtBoot "stst.root=store=plain,commit=$rtMode"; then
+		assertEq 32 "$(cat "$rtRes/status")" "umount.stst /, commit=$rtMode: refused"
+		rtKept "umount.stst /, commit=$rtMode"
+		grep -q 'cannot be unmounted' "$rtRes/script.out" || testFail "umount.stst /, commit=$rtMode: message"
+	fi
+done
+
 # --- Signal files of the root stack --------------------------------------
 
 # rtShutdown <options> <change> <expected deltas> <description>: one
@@ -466,6 +503,20 @@ assertEq 2 "$(cat "$rtFake/etc/stamp")" "commit-always: content"
 rtShutdown commit=shutdown 'touch /.stst-nocommit-always; /src/sbin/stst commit /' '00001 ' "nocommit-always, requested"
 rtShutdown commit=shutdown 'echo 4 >/etc/stamp' '' "nocommit-always"
 rtShutdown commit=shutdown 'echo 4 >/etc/stamp' '' "nocommit-always, second shutdown"
+
+# Commands win over commit= and all signal files, the last command wins.
+rtCommit='/src/sbin/stst commit /'
+rtDiscard='/src/sbin/stst discard /'
+rtFresh
+rtShutdown commit=shutdown "echo 1 >/etc/stamp; $rtCommit; $rtDiscard" '' "commit, discard"
+rtShutdown commit=shutdown "echo 1 >/etc/stamp; $rtCommit --force; $rtDiscard" '' "commit --force, discard"
+rtShutdown commit=shutdown "echo 1 >/etc/stamp; touch /.stst-commit-once /.stst-commit-always; $rtDiscard" '' \
+	"commit signal files, discard"
+rtShutdown commit=shutdown 'echo 1 >/etc/stamp' '00001 ' "discard acts once"
+rtShutdown commit=manual "echo 2 >/etc/stamp; $rtDiscard; $rtCommit" '00001 ' "discard, commit"
+rtShutdown commit=manual "echo 3 >/etc/stamp; $rtCommit --force; $rtDiscard; $rtCommit" '00001 ' \
+	"force, discard, commit"
+[ -e "$rtFake/.stst-delta.00001.checksum" ] && testFail "force, discard, commit: still force"
 
 # Hooks. A full upper truncates the dependency cache of OpenRC; the hook
 # removes it, also from the root file system (with the fold).

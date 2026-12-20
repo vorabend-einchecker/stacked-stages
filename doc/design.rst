@@ -1301,7 +1301,8 @@ Definition wie bei ``mount``
 +-------------------------------+------------------------------------------------------+-------------------------------+
 | ``commit <stapel> [--force]`` | Commit im Betrieb, danach Neuaufbau                  | ``squash``                    |
 +-------------------------------+------------------------------------------------------+-------------------------------+
-| ``discard <stapel>``          | Änderungen verwerfen (Neuaufbau ohne Commit)         | ``revert``                    |
+| ``discard <stapel>``          | Änderungen verwerfen (Neuaufbau ohne Commit), beim   | ``revert``                    |
+|                               | Root-Stapel Anmeldung für den nächsten Shutdown      |                               |
 +-------------------------------+------------------------------------------------------+-------------------------------+
 | ``info <stapel>``             | Verwalter, Definition, Mount-Zustand, Zeiger,        | ``hasChanges``, ``show``      |
 |                               | Änderungen                                           |                               |
@@ -1632,11 +1633,13 @@ Checkpoint (Dienst ``stst-checkpoint`` im Shutdown-Runlevel)
       ``savecache`` ist schon enthalten.
    #. Entscheiden, ob ein Delta entsteht, in dieser Reihenfolge:
 
-      * Anmeldung ``/run/stst/<name>/commit`` von ``stst commit /``:
+      * Anmeldung ``/run/stst/<name>/request`` von ``stst commit /`` oder
+        ``stst discard /``; der letzte Befehl gilt.
         ``once`` verlangt einen Checkpoint, ``force`` erzwingt ihn auch
         ohne Änderungen (dann ein leeres Delta, mit Meldung) und markiert
-        ihn für den Inhaltsvergleich. Eine Anmeldung schlägt
-        ``nocommit``, wie eine Commit-Signaldatei.
+        ihn für den Inhaltsvergleich. ``discard`` verhindert ihn, ohne
+        ``preCheckpoint``. Eine Anmeldung schlägt ``commit=`` und alle
+        Signaldateien.
       * Signaldateien, wie bei allen Stapeln.
       * ``commit=shutdown``.
 
@@ -1771,9 +1774,20 @@ Fold (in ``stst-init``)
    meldet einen Checkpoint für den nächsten Shutdown an; damit ist
    ``commit=manual`` beim Root-Stapel sinnvoll. Die Anmeldung liegt in
    ``/run`` und geht mit einem Stromausfall verloren, zusammen mit den
-   Änderungen. ``force`` wird nie auf ``once`` herabgestuft. Fehlt
-   ``stst-checkpoint`` im Shutdown-Runlevel, warnt ``stst commit``.
+   Änderungen. Ein weiteres ``stst commit /`` stuft ``force`` nicht auf
+   ``once`` herab. Fehlt ``stst-checkpoint`` im Shutdown-Runlevel, warnt ``stst commit``.
    ``stst info /`` zeigt die Anmeldung (``requested``).
+
+   ``stst discard /`` ist das Gegenstück (Architektenentscheidung): Es meldet
+   für den nächsten Shutdown an, dass kein Checkpoint entsteht. Zwischen
+   ``commit`` und ``discard`` gewinnt der letzte Befehl, denn beide sind
+   ausdrückliche Wünsche des Admins. Bedeutung und Vorrang der
+   Signaldateien untereinander bleiben unverändert. Im Betrieb lässt
+   sich der Upper nicht verwerfen: ``umount /`` meldet zwar Erfolg, der
+   Kernel macht das Overlay dabei aber nur read-only. Der Stapel verlöre
+   den Mount des Uppers und seinen Laufzeitdatensatz, die Änderungen
+   blieben sichtbar und im RAM. Aus demselben Grund lehnt
+   ``umount.stst /`` den Root-Stapel immer ab.
 
    Umsetzung: ``deltaFold`` in ``lib/stst/delta.sh``, Ablauf in
    ``rootFold`` (``lib/stst/root.sh``). Benötigt ``rsync``,
