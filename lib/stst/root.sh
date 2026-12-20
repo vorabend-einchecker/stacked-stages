@@ -467,10 +467,8 @@ rootCheckpointSteps() {
 	esac
 	stackSignalsRemoveOnce
 	# Before the check for changes: a hook may create or remove files.
-	if ! stackHooks preCheckpoint; then
-		eerror "No checkpoint: any changes since the last boot are lost"
-		return 1
-	fi
+	stackAction=checkpoint
+	stackHooks preCheckpoint
 	if ! rootUpperChanged "$upper"; then
 		if [ -z "$force" ]; then
 			einfo "No changes in the upper stage, no checkpoint"

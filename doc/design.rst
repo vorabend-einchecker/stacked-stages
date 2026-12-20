@@ -620,6 +620,7 @@ Commit
 ------
 
 #. Konsistenz herstellen (siehe `Konsistenz beim Commit`_).
+#. Ohne Änderungen und ohne ``--force`` weiter mit ``postCommit``.
 #. Hook ``preCommit``.
 #. Neue Generationsnummer ``N`` bestimmen.
 #. ``genBuild`` nach ``gen/N.part`` aus der gemergten Sicht.
@@ -629,13 +630,14 @@ Commit
    ``rename`` auf ``gen/N``, ``sync``.
 #. ``previous`` auf das bisherige ``current`` setzen.
 #. ``current`` auf ``N`` setzen.
-#. Upper verwerfen. Bei ``persist`` genügt es, dass ``base`` nicht mehr zu
+#. Upper verwerfen (nach ``postCommit``). Bei ``persist`` genügt es, dass ``base`` nicht mehr zu
    ``current`` passt; das Leeren erfolgt sofort oder spätestens beim
    nächsten Start.
 #. Validierung gemäß ``validate=``; beim Default ``build`` wird ``valid``
    sofort auf ``N`` gesetzt.
-#. Hook ``postCommit``; ``gc`` gemäß ``gc=`` (Default ``auto``: nach
-   jedem Commit und jeder Validierung).
+#. ``gc`` gemäß ``gc=`` (Default ``auto``: nach jedem Commit und jeder
+   Validierung).
+#. Hook ``postCommit``.
 
 Absturzanalyse
 --------------
@@ -812,6 +814,9 @@ fstab
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``commit``     | ``none``, ``manual``, ``shutdown``,        | ``shutdown``   | Auslöser für Commits                         |
 |                | ``idle``                                   |                |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``commit.fs``  | ``one``, ``cross``                         | ``one``        | andere Dateisysteme unter dem Stapel beim    |
+|                |                                            |                | Commit                                       |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``keep``       | Anzahl                                     | ``1``          | Aufzubewahrende Generationen für ``gc``      |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
@@ -1031,70 +1036,125 @@ Kernel-Kommandozeile (Root-Stapel)
 Hooks
 -----
 
-Stand: Umgesetzt sind Datei-Hooks für ``preCommit`` und (nur am
-Root-Stapel) ``preCheckpoint``, mit ``STST_HOOK``, ``STST_NAME``,
-``STST_SOURCE``, ``STST_TARGET`` und ``STST_OPTIONS`` in der Umgebung. Der
-Rest dieses Abschnitts ist Entwurf. Die Hooks laufen vor der Prüfung auf
-Änderungen, also auch bei leerem Upper: Sie dürfen Dateien anlegen oder
-löschen und damit selbst einen Commit auslösen.
+Hooks erweitern den Ablauf an festen Punkten. Es sind ausführbare Dateien in
+``<hookdir>/<hook>/``, z. B. ``/etc/stst/hooks/preCommit/50-clean-build``. Sie
+laufen als eigener Prozess, sortiert nach Namen; die Nummerierung steuert die
+Reihenfolge (``00-…`` früh, ``99-…`` spät). So können andere Pakete eigene
+Beiträge mitbringen.
 
 Sonderfälle einzelner Systeme gehören in Hooks, nicht in den Kern: Er
 bleibt so klein genug für ein Review.
 
-Hooks erweitern den Ablauf an festen Punkten. Es gibt zwei Formen, die
-nacheinander laufen:
++-------------------+----------------------------------------------+----------------------------------------------+
+| Hook              | Zeitpunkt                                    | Beispiele                                    |
++===================+==============================================+==============================================+
+| ``preMount``      | vor dem ersten Zugriff auf den Store         | Store entschlüsseln, auf ein Gerät warten    |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``postMount``     | Stapel vollständig gemountet                 | Mounts in den Stapel                         |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``onDegraded``    | statt ``postMount``: nur die Generation ist  | Meldung                                      |
+|                   | gemountet                                    |                                              |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``onMountFail``   | statt ``postMount``: nichts gemountet        | Meldung                                      |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``preUmount``     | vor allem anderen                            | Dienste anhalten, inneren Stapel abbauen     |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``preDiscard``    | Änderungen vorhanden, kein Commit verlangt   | Änderungen retten                            |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``preCommit``     | vor dem Bau, bei Änderungen oder ``--force`` | Build-Reste entfernen, ``emerge --sync``     |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``postCommit``    | nach jedem verlangten Commit, auch ohne      | Generation sichern, protokollieren           |
+|                   | neue Generation                              |                                              |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``postUmount``    | nichts mehr gemountet                        | Store wieder verschließen                    |
++-------------------+----------------------------------------------+----------------------------------------------+
+| ``preCheckpoint`` | nur Root-Stapel: vor dem Checkpoint, auch    | Cache von OpenRC prüfen                      |
+|                   | bei leerem Upper                             |                                              |
++-------------------+----------------------------------------------+----------------------------------------------+
 
-Datei-Hooks
-   Ausführbare Dateien in ``<hookdir>/<hook>/``, z. B.
-   ``/etc/stst/hooks/preCommit/50-clean-build``. Sie laufen als eigener
-   Prozess, sortiert nach Namen; die Reihenfolge lässt sich durch
-   Nummerierung steuern (``00-…`` früh, ``99-…`` spät). So können andere
-   Pakete einfach eigene Beiträge mitbringen.
-Funktions-Hooks
-   Shell-Funktion gleichen Namens in conf.d (nur bei Verwaltung durch OpenRC). Sie laufen
-   **nach** den Datei-Hooks; der Admin hat damit das letzte Wort.
+Reihenfolge beim Aushängen:
 
-+---------------------+------------------------------------------+----------------------------------------------------+
-| Hook                | Zeitpunkt                                | Beispiele                                          |
-+=====================+==========================================+====================================================+
-| ``preMount``        | vor der ersten Stufe                     | auf ein langsames Store-Gerät warten, Store prüfen |
-|                     |                                          | oder entschlüsseln                                 |
-+---------------------+------------------------------------------+----------------------------------------------------+
-| ``postMount``       | nach dem Overlay                         | Bind-Mounts in den Stapel (``distfiles`` wie bei   |
-|                     |                                          | ``squash_portage``), flüchtige Daten nachladen     |
-+---------------------+------------------------------------------+----------------------------------------------------+
-| ``preUmount``       | vor Commit und Aushängen                 | eigene Bind-Mounts lösen, Dienste anhalten         |
-+---------------------+------------------------------------------+----------------------------------------------------+
-| ``preCommit``       | nach der Belegungsprüfung, vor dem Bau   | Build-Reste und Caches entfernen; bei Portage      |
-|                     |                                          | ``emerge --sync``                                  |
-+---------------------+------------------------------------------+----------------------------------------------------+
-| ``postCommit``      | nach Zeigern und ``gc``                  | neue Generation sichern, protokollieren            |
-+---------------------+------------------------------------------+----------------------------------------------------+
-| ``onMountFail``     | ``current`` lässt sich nicht mounten     | konfigurierbare Reaktion: Alarm, LED, bewusst      |
-|                     |                                          | ``previous`` mounten                               |
-+---------------------+------------------------------------------+----------------------------------------------------+
-| ``onDegraded``      | Overlay gescheitert, Stapel read-only    | Benachrichtigung per Syslog oder MQTT              |
-+---------------------+------------------------------------------+----------------------------------------------------+
-| ``preCheckpoint``   | vor einem Checkpoint                     | wie ``preCommit``, für mehrstufige Stapel          |
-+---------------------+------------------------------------------+----------------------------------------------------+
+#. ``preUmount``.
+#. ``preDiscard``, falls Änderungen verworfen werden.
+#. Prüfung: Ist noch ein stst-Stapel darunter gemountet? Mit Commit auch:
+   Ist die gemountete Generation ``current``, ist der Stapel belegt? Dann
+   Abbruch; der Stapel bleibt mit seinen Änderungen gemountet.
+#. Andere Dateisysteme unter dem Stapel aushängen (bei Commit mit
+   ``commit.fs=cross`` erst nach dem Commit).
+#. Falls ein Commit verlangt ist: ``preCommit``, Bau, ``postCommit``.
+#. Overlay, Upper und Generation aushängen.
+#. ``postUmount``.
+
+``stst commit`` und ``stst discard`` sind ein Aushängen und danach ein
+Einhängen, mit allen Hooks und ohne Sonderregeln, auch wenn es nichts zu
+committen gibt. Ein Stapel, der schon vollständig gemountet ist, ruft beim
+Mounten keine Hooks auf, ebenso wenig ``stst init``.
 
 Regeln:
 
-* ``pre*``-Hooks können den Schritt mit einem Exit-Code ungleich 0
-  abbrechen. ``post*``- und ``on*``-Hooks führen bei einem Fehler nur zu
-  einer Warnung.
-* Allgemeine Datei-Hooks aus ``/etc/stst/hooks`` gelten für alle Stapel;
-  ein Hook kann nach dem Stapelnamen filtern. Setzt ein Stapel ein
-  eigenes ``hookdir``, **ersetzt** es das allgemeine Verzeichnis
-  vollständig, ohne Erbe.
-* Ebenso ersetzt eine gleichnamige Funktion in ``stst.<name>`` die aus
-  ``stst``.
-* Hooks sehen das volle Bild: alle aufgelösten ``STST_*``-Werte des
-  Stapels, ``STST_HOOK`` (Name des Hooks), ``STST_GEN`` (betroffene
-  Generation), den Optionsstring und, falls vorhanden, das rohe
-  Optionsfeld der ``fstab``-Zeile (``STST_FSTAB_OPTS``).
+* Hooks brechen nichts ab; ein Fehler führt zu einer Warnung. Damit braucht
+  es kein Rückfallverhalten, und kein Hook kann einen Commit verhindern.
+  Bricht stst selbst ab, wird ``preUmount`` nicht zurückgenommen.
+* Für zusammengehörige Aktionen in mehreren Hooks ist der Admin
+  verantwortlich.
+* ``hookdir`` eines Stapels **ersetzt** das allgemeine Verzeichnis
+  vollständig, ohne Erbe. Allgemeine Hooks gelten für alle Stapel; ein Hook
+  kann nach ``STST_NAME`` filtern.
+* Umgebung: ``STST_HOOK``, ``STST_ACTION``, ``STST_NAME``, ``STST_SOURCE``,
+  ``STST_TARGET``, ``STST_OPTIONS``, ``STST_GEN``, ``STST_GEN_FILE``,
+  ``STST_GEN_OLD``, ``STST_RESULT``, ``STST_DISCARDED``; Bedeutung in
+  ``hooks/README.rst``.
+* Wie eine Meldung beim Booten ohne Netzwerk verzögert abgesetzt wird, ist
+  Sache des Hooks.
 * Eine Validierung per Hook ist vorerst nicht vorgesehen; der
   Erweiterungspunkt ist im Code markiert (siehe `Validierung`_).
+
+Root-Stapel
+   Er fällt so weit aus dem Rahmen, dass kaum ein Hook ohne Probleme
+   umsetzbar ist. Das Einhängen geschieht vor ``init``: Ein hängender Hook
+   blockiert den Boot, und Dienste gibt es noch nicht. Ausgehängt wird er
+   nie. Der Commit ist erst mit dem Fold fertig, also ebenfalls vor
+   ``init``; ein ``postCommit`` ist dort konzeptionell schwer abzubilden.
+   Deshalb gibt es vorerst nur ``preCheckpoint``. Vorschläge sind
+   willkommen.
+
+Verworfen: Funktions-Hooks
+   Idee: Shell-Funktionen gleichen Namens in conf.d, nach dem Vorbild von
+   ``netifrc``, nur bei Verwaltung durch OpenRC, nach den Datei-Hooks, damit
+   der Admin das letzte Wort hat. Verworfen, weil sie nichts können, was
+   Dateien nicht auch können; in ``netifrc`` ist das anders. ``dhcpcd``,
+   ``udhcpc``, ``ppp`` und andere arbeiten ebenfalls nur mit Dateien. Ein
+   einziger Weg ist leichter zu dokumentieren und gilt für beide
+   Verwaltungsarten.
+
+Andere Dateisysteme unter einem Stapel
+--------------------------------------
+
+Ein Dateisystem, das unter einem Stapel gemountet ist, verdeckt dort einen
+Teil. ``commit.fs`` wählt die Sicht für den Commit und für ``stst init``; die
+Schalter ``--one-fs`` und ``--cross-fs`` (auch ``--one-filesystem``,
+``--cross-filesystem``) gelten für einen einzelnen Aufruf.
+
+``one`` (Default)
+   Der Stapel selbst, mit dem verdeckten Inhalt, ohne den fremden. Beim
+   Commit werden die anderen Dateisysteme vorher ausgehängt. ``stst init``
+   liest über einen nicht rekursiven Bind-Mount, der sie nicht zeigt.
+``cross``
+   Was man sieht: der fremde Inhalt, ohne den verdeckten.
+
+``-one-file-system`` von ``mksquashfs`` taugt dafür nicht: Es zeigt den
+verdeckten Inhalt nicht, und auf OverlayFS lässt es alle Dateien weg, weil
+sie dort eine andere Gerätenummer melden als ihr Verzeichnis (gemessen mit
+4.6.1, Kernel 6.18).
+
+Ob ein anderes Dateisystem belegt ist, zeigt erst das Aushängen:
+``fuser -m`` prüft bei einem Bind-Mount das ganze Dateisystem dahinter. Mit
+``one`` scheitert ein belegtes deshalb vor dem Commit, mit ``cross`` danach.
+Dann ist ``current`` schon die neue Generation, der Stapel aber noch auf der
+alten gemountet.
+
+Ein anderer stst-Stapel darunter wird nicht ausgehängt: Er folgt eigenen
+Regeln, und ein ``stst discard`` außen könnte innen einen Commit auslösen.
 
 Signaldateien
 -------------
@@ -2194,7 +2254,7 @@ Mehrstufige Stapel
 Integration
 -----------
 
-* ``uhelper``, übrige Hooks.
+* ``uhelper``.
 * Upper ``persist`` und ``zram``, Store ``erofs``.
 * Initramfs-Hook-Modus (initramfs-tools, dracut, Alpine).
 * Fold zwischen Delta-Schichten (Stapel mit mehr als drei Stufen).
@@ -2302,5 +2362,10 @@ Offene Punkte und zu verifizierende Annahmen
 * Entschieden: Der Upper wird für den Root-Checkpoint mit ``mksquashfs``
   gesichert, gefaltet wird mit ``rsync`` aus einer OverlayFS-Sicht.
   ``rsync`` ist Pflicht, ``cp -a`` wird nicht verwendet.
+* ``preAssemble`` am Root-Stapel, z. B. um ein Dateisystem nach dem
+  Vergrößern des LVM-Volumes anzupassen. Ein einfacher Hook genügt nicht:
+  Es liefe vor ``init``, und ``resize.f2fs`` braucht ein ausgehängtes
+  Dateisystem (ext4 wächst auch gemountet). Naheliegend ist ein Plugin pro
+  Dateisystem in derselben RAM-Umgebung wie ``stst-fsck``.
 * Sinnvolle Defaults für ``checkpoint`` und ``fold.max`` auf
   Flash-Medien (Schreiblast pro Checkpoint).

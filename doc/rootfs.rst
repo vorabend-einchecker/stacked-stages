@@ -332,8 +332,8 @@ Checkpoint at shutdown
    layer as one new file on the root file system,
    ``/.stst-delta.<seq>`` (a SquashFS image). The file is written under a
    temporary name and renamed when complete, so a power loss leaves
-   either a complete checkpoint or none. Hooks can clean up before it or
-   refuse it (``preCheckpoint``, see ``usage.rst``).
+   either a complete checkpoint or none. Hooks can clean up before it
+   (``preCheckpoint``, see ``usage.rst``).
 
 Fold at the next boot
    ``stst-init`` applies the pending checkpoints to the root file system,

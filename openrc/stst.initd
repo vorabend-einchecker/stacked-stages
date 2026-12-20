@@ -89,7 +89,7 @@ commit_force() {
 
 discard() {
 	ststSetup || return 1
-	stackUmount nocommit && stackMount
+	stackDiscard
 }
 
 init() {

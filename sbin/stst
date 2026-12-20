@@ -57,10 +57,13 @@ Commands:
   list                 list known and mounted stacks
   info <stack>         manager, definition, mount state, pointers,
                        generations, changes
-  init <stack> [--clear]
+  init <stack> [--clear] [--one-fs | --cross-fs]
                        create the first generation from the existing tree;
-                       --clear empties the tree afterwards
-  commit <stack> [--force]
+                       --clear empties the tree afterwards. --one-fs leaves
+                       other file systems mounted in the tree out,
+                       --cross-fs takes them in (default: commit.fs=);
+                       also as --one-filesystem, --cross-filesystem
+  commit <stack> [--force] [--one-fs | --cross-fs]
                        commit while running, then mount again; --force
                        also without changes. The root stack is committed
                        at the next shutdown and boot instead; --force
@@ -134,8 +137,8 @@ cliExport() {
 		opts=name=$STST_NAME
 		for o in $configOpts; do
 			case $o in
-			# Set by stst-init itself.
-			name | lower | upper.path) continue ;;
+			# Set by stst-init itself, or not for the root stack.
+			name | lower | upper.path | commit.fs) continue ;;
 			esac
 			v=$(cliExportValue "$o") || continue
 			opts=$opts,$o=$v
@@ -207,7 +210,7 @@ cliResolve() {
 }
 
 cliMain() {
-	local cmd arg flag format
+	local cmd arg flag fs format
 	cmd=${1:-help}
 	[ $# -gt 0 ] && shift
 	case $cmd in
@@ -277,13 +280,26 @@ cliMain() {
 	stackSetup || return 1
 
 	flag=
+	fs=
 	for arg in "$@"; do
 		case $cmd:$arg in
 		commit:--force) flag=force ;;
 		init:--clear) flag=clear ;;
+		init:--one-fs | init:--one-filesystem | commit:--one-fs | commit:--one-filesystem)
+			fs=one
+			;;
+		init:--cross-fs | init:--cross-filesystem | commit:--cross-fs | commit:--cross-filesystem)
+			fs=cross
+			;;
 		*) coreDie "unknown option for $cmd: '$arg'" ;;
 		esac
 	done
+
+	if [ -n "$fs" ]; then
+		[ "$STST_MANAGED_BY" != stst-init ] ||
+			coreDie "--$fs-fs: not for the root stack, only its own changes are committed"
+		STST_COMMIT_FS=$fs
+	fi
 
 	case $cmd in
 	info) stackInfo ;;
@@ -298,7 +314,7 @@ cliMain() {
 			stackCommit ${flag:+"$flag"}
 		fi
 		;;
-	discard) stackUmount nocommit && stackMount ;;
+	discard) stackDiscard ;;
 	validate) coreValidate ;;
 	gc) coreGc ;;
 	export-as) cliExport "$format" ;;
