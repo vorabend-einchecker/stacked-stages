@@ -138,7 +138,7 @@ cliExport() {
 		for o in $configOpts; do
 			case $o in
 			# Set by stst-init itself, or not for the root stack.
-			name | lower | upper.path | commit.fs) continue ;;
+			name | lower | upper.path | commit.fs | busy) continue ;;
 			esac
 			v=$(cliExportValue "$o") || continue
 			opts=$opts,$o=$v

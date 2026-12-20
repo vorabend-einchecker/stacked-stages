@@ -12,7 +12,7 @@ INITDIR ?= /etc/init.d
 HOOKDIR ?= /etc/stst/hooks
 
 LIBFILES = $(wildcard lib/stst/*.sh)
-PLUGINDIRS = store upper ptr fsck
+PLUGINDIRS = store upper ptr fsck busy
 HOOKDIRS = preMount postMount onMountFail onDegraded preUmount preDiscard \
 	preCommit postCommit postUmount preCheckpoint
 HOOKFILES = postMount/50-fstab preCheckpoint/50-openrc-deptree

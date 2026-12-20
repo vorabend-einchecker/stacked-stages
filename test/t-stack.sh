@@ -75,12 +75,15 @@ assertEq 00002 "$(corePtrGet current)" "no new generation without changes"
 assertStatus 0 "forced commit" stQuiet stackCommit force
 assertEq 00003 "$(corePtrGet current)" "commit force"
 
-# Busy stack: the commit is refused.
+# Busy stack: the commit is refused, by the search in /proc as well as by
+# umount alone (busy=none).
 echo C >"$STST_TARGET/file"
 (cd "$STST_TARGET" && exec sleep 30) &
 stPid=$!
 sleep 1
-assertStatus 1 "commit while busy" stQuiet stackCommit
+for busyPlugin in none proc; do
+	assertStatus 1 "commit while busy ($busyPlugin)" stQuiet stackCommit
+done
 assertEq 00003 "$(corePtrGet current)" "no generation while busy"
 assertEq C "$(cat "$STST_TARGET/file")" "changes kept while busy"
 [ -e "$stBase/run/t/view" ] && testFail "view left after a refused commit"
@@ -93,14 +96,18 @@ echo D >"$STST_TARGET/open"
 cp /bin/sleep "$STST_TARGET/prog"
 for stF in file open; do
 	exec 9<"$STST_TARGET/$stF"
-	assertStatus 1 "commit with open file ($stF)" stQuiet stackCommit
+	for busyPlugin in none proc; do
+		assertStatus 1 "commit with open file ($stF, $busyPlugin)" stQuiet stackCommit
+	done
 	exec 9<&-
 done
 if "$STST_TARGET/prog" 0 2>/dev/null; then
 	"$STST_TARGET/prog" 30 &
 	stPid=$!
 	sleep 1
-	assertStatus 1 "commit with running program" stQuiet stackCommit
+	for busyPlugin in none proc; do
+		assertStatus 1 "commit with running program ($busyPlugin)" stQuiet stackCommit
+	done
 	kill "$stPid"
 	wait "$stPid" 2>/dev/null
 fi
@@ -347,13 +354,34 @@ assertStatus 0 "hooks: unmount without changes" stQuiet stackUmount
 assertEq 'preUmount postUmount ' "$(cut -d' ' -f1 "$stLog" | tr '\n' ' ')" "hooks: unmount without changes"
 rm -f "$stLog"
 
-# In use: refused after preCommit, stays mounted with its changes.
+# In use: refused before preCommit and preDiscard, stays mounted with its
+# changes. With busy=none, umount refuses later.
 stQuiet stackMount
 echo z >"$STST_TARGET/z"
 rm -f "$stLog"
 assertStatus 1 "hooks: commit while in use" stIn "$STST_TARGET" stackCommit
+stHookLog 'preUmount commit t gen=2 file=2.sqfs old=2 result=none discarded=no mounted' "hooks: in use"
+assertStatus 1 "hooks: discard while in use" stIn "$STST_TARGET" stackDiscard
+stHookLog 'preUmount discard t gen=2 file=2.sqfs old=2 result=none discarded=no mounted' "hooks: discard in use"
+busyPlugin=none
+assertStatus 1 "hooks: commit while in use, busy=none" stIn "$STST_TARGET" stackCommit
+busyPlugin=proc
 stHookLog 'preUmount commit t gen=2 file=2.sqfs old=2 result=none discarded=no mounted
-preCommit commit t gen=2 file=2.sqfs old=2 result=none discarded=no mounted' "hooks: in use"
+preCommit commit t gen=2 file=2.sqfs old=2 result=none discarded=no mounted' "hooks: in use, busy=none"
+# preUmount stops the user: the search comes afterwards.
+stHook preUmount/30-stop 'kill "$(cat "$stLog.pid")"; sleep 1'
+(cd "$STST_TARGET" && exec sleep 30) &
+echo $! >"$stLog.pid"
+(
+	# shellcheck disable=SC2317,SC2329
+	stackCommitSteps() { return 7; }
+	# shellcheck disable=SC2317,SC2329
+	stackUsers() { echo searched >>"$stLog"; }
+	stQuiet stackCommit
+)
+wait "$(cat "$stLog.pid")" 2>/dev/null
+assertEq 'preUmount searched ' "$(cut -d' ' -f1 "$stLog" | tr '\n' ' ')" "hooks: search after preUmount"
+rm -f "$stLog" "$STST_HOOKDIR/preUmount/30-stop"
 assertEq z "$(cat "$STST_TARGET/z")" "hooks: in use: changes kept"
 
 # A failed build is reported to postCommit; the stack stays mounted.

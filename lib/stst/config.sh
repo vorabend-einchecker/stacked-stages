@@ -28,7 +28,7 @@
 
 # Options of the option string, in canonical order.
 configOpts='name store upper upper.opts upper.path lower mode commit commit.fs keep gc'
-configOpts="$configOpts validate onerror hookdir ptr squashfs.comp"
+configOpts="$configOpts validate onerror busy hookdir ptr squashfs.comp"
 configOpts="$configOpts squashfs.opts delta.format fold.checksum fsck ovl.opts signal.owner progress"
 
 # Options that belong to mount(8) and are ignored by stst.

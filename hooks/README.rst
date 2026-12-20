@@ -22,10 +22,11 @@ Mounting:
 Unmounting:
 
 * ``preUmount``
+* stst checks if the stack can be unmounted, and refuses if it is in use
 * ``preDiscard``, if there are changes and no commit is requested
 * if a commit is requested: ``preCommit`` (with changes or ``--force``), the
-  stack moves from ``$STST_TARGET`` to ``$STST_VIEW`` (refused if it is in use),
-  the commit, ``postCommit``
+  stack moves from ``$STST_TARGET`` to ``$STST_VIEW``, the commit,
+  ``postCommit``
 * the stack is unmounted
 * ``postUmount``
 

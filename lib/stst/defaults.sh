@@ -43,6 +43,7 @@ keep           1                                     always
 gc             auto                                  always
 validate       build                                 always
 onerror        ro                                    always
+busy           proc                                  always
 hookdir        /etc/stst/hooks                       always
 ptr            symlink                               always
 squashfs.comp  xz                                    always

@@ -24,6 +24,7 @@ ststProg=${ststProg:-stst}
 storePlugin=${storePlugin:-}
 upperPlugin=${upperPlugin:-}
 ptrPlugin=${ptrPlugin:-}
+busyPlugin=${busyPlugin:-}
 
 # Description of the current stack; set by stackSetup.
 stackName=${stackName:-}
@@ -226,6 +227,11 @@ upperCall() {
 ptrCall() {
 	[ -n "$ptrPlugin" ] || coreDie "no pointer plugin set"
 	pluginCall ptr "$ptrPlugin" "$@"
+}
+
+busyCall() {
+	[ -n "$busyPlugin" ] || coreDie "no busy plugin set"
+	pluginCall busy "$busyPlugin" "$@"
 }
 
 # --- Generation ids -----------------------------------------------------
