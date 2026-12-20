@@ -376,21 +376,26 @@ rootFold() {
 	return $rc
 }
 
-# rootRequest <once|force>: stst commit on the root stack. The commit
-# cannot run while the system runs; it is requested for the next shutdown
-# in the runtime area (gone with a power loss, like the changes). force
-# also commits without changes and makes the fold compare contents; a
-# request is never lowered from force to once.
+# rootRequest <once|force|discard>: stst commit and stst discard on the root
+# stack. Neither can run while the system runs; they are requested for the
+# next shutdown in the runtime area (gone with a power loss, like the
+# changes). The last command wins. force also commits without changes and
+# makes the fold compare contents; another commit does not lower it to once.
 rootRequest() {
 	local f v
-	if [ "$(cat "$stackRun/fsck" 2>/dev/null)" = failed ]; then
+	if [ "$1" != discard ] && [ "$(cat "$stackRun/fsck" 2>/dev/null)" = failed ]; then
 		eerror "No commit: the root file system has errors that could not be repaired"
 		return 1
 	fi
-	f=$stackRun/commit
+	f=$stackRun/request
 	v=$1
-	[ "$(cat "$f" 2>/dev/null)" = force ] && v=force
+	[ "$v" = once ] && [ "$(cat "$f" 2>/dev/null)" = force ] && v=force
 	printf '%s\n' "$v" >"$f.new" && mv -f "$f.new" "$f" || return 1
+	if [ "$v" = discard ]; then
+		einfo "Discard requested for the next shutdown: nothing since the last boot will be saved"
+		einfo "Until then, all changes stay in effect"
+		return 0
+	fi
 	einfo "Checkpoint requested for the next shutdown ($v)"
 	if [ ! -e /etc/runlevels/shutdown/stst-checkpoint ]; then
 		ewarn "stst-checkpoint is not in the shutdown runlevel; nobody will carry out the request"
@@ -448,15 +453,20 @@ rootCheckpointSteps() {
 		return 1
 	fi
 	[ ! -e /forcefsck ] || rootForceFsck
-	# A request with stst commit wins over everything, like a commit
-	# signal file over a nocommit one.
+	# A request with stst commit or stst discard wins over commit= and all
+	# signal files.
 	force=
-	case $(cat "$stackRun/commit" 2>/dev/null) in
+	case $(cat "$stackRun/request" 2>/dev/null) in
 	force)
 		einfo "Checkpoint forced by stst commit --force"
 		force=1
 		;;
 	once) einfo "Checkpoint requested by stst commit" ;;
+	discard)
+		einfo "No checkpoint: discard requested by stst discard"
+		stackSignalsRemoveOnce
+		return 0
+		;;
 	*)
 		if ! stackWantsCommit; then
 			einfo "No checkpoint (commit=${STST_COMMIT:-$ststDef_commit})"
@@ -490,7 +500,7 @@ rootCheckpointSteps() {
 		sync
 	rc=$?
 	if [ $rc -eq 0 ]; then
-		rm -f "$stackRun/commit"
+		rm -f "$stackRun/request"
 	else
 		rm -f "$part" "$stackLower/.stst-delta.$seq.checksum"
 	fi

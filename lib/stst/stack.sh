@@ -1000,8 +1000,8 @@ stackInfo() {
 	# generation files: the tree is changed in place.
 	if [ "$(storeCall caps)" = inplace ]; then
 		stackPrint generation "plain (in place)"
-		# Checkpoint requested with stst commit (once or force).
-		[ -r "$stackRun/commit" ] && stackPrint requested "$(cat "$stackRun/commit")"
+		# Requested with stst commit (once, force) or stst discard (discard).
+		[ -r "$stackRun/request" ] && stackPrint requested "$(cat "$stackRun/request")"
 		# Result of the check by stst-init.
 		[ -r "$stackRun/fsck" ] && stackPrint fsck "$(cat "$stackRun/fsck")"
 		# Deltas of the root stack waiting for the fold at the next boot.

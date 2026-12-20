@@ -266,6 +266,7 @@ mounted with.
                                 # (root stack: at the next shutdown)
    stst commit kernel-src --force   # also without changes
    stst discard kernel-src      # drop all changes, mount again
+                                # (root stack: at the next shutdown)
    stst validate kernel-src     # set valid to current
    stst gc kernel-src           # remove old generations and leftovers
 
