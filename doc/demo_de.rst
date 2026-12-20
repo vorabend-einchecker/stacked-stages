@@ -234,15 +234,17 @@ schreibt die Datei dorthin::
 
    df -h /.stst-mnt/lower /.stst-mnt/rw
 
-Dann::
+Dann, ohne ``bs=``: Mit großen Blöcken lässt ``dd`` manchmal etwas Platz frei::
 
-   dd if=/dev/zero of=/fill bs=1M
+   dd if=/dev/zero of=/fill
+   df /
    reboot
 
-Erwartet: Das System startet mit allen Diensten. OpenRC konnte seinen
-Abhängigkeits-Cache nicht vollständig sichern; der Hook ``50-openrc-deptree`` hat
-das bemerkt und die beschädigte Datei gelöscht. Andere Dateien, die beim Shutdown
-geschrieben wurden, können abgeschnitten sein. Danach::
+Erwartet: ``df`` zeigt 0 freien Platz. Das System startet mit allen Diensten.
+OpenRC konnte seinen Abhängigkeits-Cache nicht vollständig sichern; der Hook
+``50-openrc-deptree`` hat das bemerkt und die beschädigte Datei gelöscht.
+Andere Dateien, die beim Shutdown geschrieben wurden, können abgeschnitten
+sein. Danach::
 
    rm /fill; reboot
 

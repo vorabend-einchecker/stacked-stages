@@ -232,15 +232,16 @@ file there::
 
    df -h /.stst-mnt/lower /.stst-mnt/rw
 
-Then::
+Then, without ``bs=``: with large blocks, ``dd`` may leave some space free::
 
-   dd if=/dev/zero of=/fill bs=1M
+   dd if=/dev/zero of=/fill
+   df /
    reboot
 
-Expected: The system comes up with all services. OpenRC could not save its
-dependency cache completely; the hook ``50-openrc-deptree`` has noticed that and
-removed the damaged file. Other files written during the shutdown may be
-truncated. Afterwards::
+Expected: ``df`` shows no space available. The system comes up with all
+services. OpenRC could not save its dependency cache completely; the hook
+``50-openrc-deptree`` has noticed that and removed the damaged file. Other
+files written during the shutdown may be truncated. Afterwards::
 
    rm /fill; reboot
 
