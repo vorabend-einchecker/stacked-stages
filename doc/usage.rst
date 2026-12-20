@@ -367,11 +367,13 @@ unmount (shutdown or ``umount.stst``):
    before the build, never part of a generation.
 ``.stst-commit-always``
    Commit at every unmount. It is committed itself and stays in effect
-   as long as it is in the generation; delete it and commit to end it.
+   until it is deleted.
 ``.stst-nocommit-once``
    No commit at the next unmount, also with ``commit=shutdown``.
 ``.stst-nocommit-always``
-   No commit at unmount, as long as it is in the generation.
+   No commit at unmount until it is deleted. The file itself needs a
+   commit, too, otherwise it is gone after the unmount: create it, then
+   ``stst commit <name>``.
 
 A commit request wins over a no-commit request. Without other changes,
 no new generation is built. Only files owned by root count; set
@@ -465,9 +467,9 @@ Options
 | ``delta.format``   | format of the checkpoints of the root stack; only    |
 |                    | ``squashfs`` (default) so far                        |
 +--------------------+------------------------------------------------------+
-| ``fold.checksum``  | fold of the root stack compares file contents:       |
-|                    | ``auto`` (default, after ``stst commit / --force``), |
-|                    | ``on``, ``off``                                      |
+| ``fold.checksum``  | fold of the root stack compares the contents of:     |
+|                    | ``auto`` (default) the files in the checkpoints,     |
+|                    | ``on`` all files, ``off`` none (see ``rootfs.rst``)  |
 +--------------------+------------------------------------------------------+
 | ``ovl.opts``       | list of OverlayFS options; merged with the default   |
 |                    | ``redirect_dir=off``, ``metacopy=off``,              |

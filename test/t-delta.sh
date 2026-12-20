@@ -35,7 +35,8 @@ dlLower() {
 	touch -d '2020-01-01 00:00:00' "$1/keep/g" "$1/keep"
 }
 dlLower lower1
-dlLower lower2
+# A copy: created separately, the times could differ by a second.
+rmdir lower2 && cp -a lower1 lower2
 
 if ! mount -t tmpfs dlupper up || ! mkdir up/u up/w; then
 	testFail "upper tmpfs"
@@ -64,6 +65,9 @@ mount -t overlay -o lowerdir=lower1,upperdir=up/u,workdir=up/w,redirect_dir=off,
 	setfattr -n trusted.stst.test -v dir keep
 	echo more >"a b/e f"
 	touch -d '2021-02-03 04:05:06' new
+	# Same size and time, other content.
+	echo KEEP2 >keep/g
+	touch -d '2020-01-01 00:00:00' keep/g
 ) || testFail "changes in the overlay"
 umount merged
 
@@ -75,7 +79,7 @@ mount -t overlay -o lowerdir=dmnt:lower2 dlview view || testFail "view with delt
 dlList() {
 	(
 		cd "$1" || exit 1
-		find . -mindepth 1 ! -path './.stst-*' | LC_ALL=C sort | while IFS= read -r p; do
+		find . -mindepth 1 ! -path './.stst-*' ! -name '*new?line' | LC_ALL=C sort | while IFS= read -r p; do
 			if [ -L "$p" ]; then
 				printf '%s L %s %s\n' "$p" "$(stat -c %u:%g "$p")" "$(readlink "$p")"
 				continue
@@ -98,6 +102,9 @@ dlList view >expected
 # the tree below it.
 mkdir lower2/.stst-tmp
 assertStatus 0 "fold" deltaFold "$dlDir/view" "$dlDir/lower2" "$dlDir/lower2/.stst-tmp"
+assertEq keep2 "$(cat lower2/keep/g)" "first pass: same size and time"
+assertStatus 0 "fold, second pass" deltaFoldFiles "$dlDir/view" "$dlDir/lower2" "$dlDir/lower2/.stst-tmp" \
+	"$dlDir/view" "$dlDir/dmnt"
 dlList lower2 >folded
 if ! cmp -s expected folded; then
 	testFail "folded tree differs from the OverlayFS view"
@@ -121,12 +128,44 @@ assertStatus 0 "partial fold" deltaFold "$dlDir/view1" "$dlDir/lower1" "$dlDir/l
 dlList lower1 >partial
 cmp -s expected partial && testFail "partial fold was complete"
 assertStatus 0 "fold after the partial one" deltaFold "$dlDir/view1" "$dlDir/lower1" "$dlDir/lower1/.stst-tmp"
+assertStatus 0 "second pass after the partial one" deltaFoldFiles "$dlDir/view1" "$dlDir/lower1" "$dlDir/lower1/.stst-tmp" \
+	"$dlDir/view1" "$dlDir/dmnt"
 dlList lower1 >folded
 if ! cmp -s expected folded; then
 	testFail "fold after a partial one differs from the OverlayFS view"
 	diff expected folded >&2
 fi
 umount view1
+
+# Two deltas: what the later one removes or replaces by another type is
+# missing in the view, and the second pass must not fail or restore it.
+mkdir -p t3/.stst-tmp t3/dir d1/dir d1/gone d1/link d2/target view3
+echo 1111 >t3/same
+echo 2222 >d1/same
+touch -d '2020-01-01 00:00:00' t3/same d1/same
+echo x >d1/dir/file
+echo x >d1/gone/file
+echo x >"d1/a  \\b'\$c"
+printf 'd1/new\nline' | xargs -0 touch
+echo now-file >d2/dir
+echo x >d1/link/file
+echo target >d2/target/file
+ln -s target d2/link
+ln -s same d2/file2link
+echo x >d1/file2link
+mknod d2/gone c 0 0
+mount -t overlay -o ro,lowerdir=d2:d1:t3 dlview3 view3 || testFail "view with two deltas"
+assertStatus 0 "two deltas" deltaFold "$dlDir/view3" "$dlDir/t3" "$dlDir/t3/.stst-tmp"
+assertStatus 0 "two deltas, second pass" deltaFoldFiles "$dlDir/view3" "$dlDir/t3" "$dlDir/t3/.stst-tmp" \
+	"$dlDir/view3" "$dlDir/d1" "$dlDir/d2"
+assertEq 2222 "$(cat t3/same)" "two deltas: same size and time"
+dlList view3 >expected3
+dlList t3 >folded3
+cmp -s expected3 folded3 || testFail "two deltas: folded tree differs from the view"
+# The list for the second pass, names with newlines and the like included.
+assertEq "|a  \\b'\$c|new?line|same" "$(deltaFiles view3 d1 | tr '\n\0' '?\n' | LC_ALL=C sort | while IFS= read -r p; do printf '|%s' "$p"; done)" \
+	"two deltas: files of the older one"
+umount view3
 
 # Excluded names stay out of the delta.
 mkdir -p ex/.stst-mnt/lower ex/.stst-commit-always ex/etc
