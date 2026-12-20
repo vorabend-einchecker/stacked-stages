@@ -571,6 +571,14 @@ Zeiger:
 ``set <store> <name> <gen>``
    Setzt den Zeiger atomar und mit ``sync``.
 
+Belegung:
+
+``users <mountpoint> [<lower>]``
+   Sucht Benutzer aller Mounts an und unter diesen Pfaden, auch verdeckter.
+   Eine Zeile pro Fund: ``<pid> <art>`` (bei ``proc``: ``file``, ``cwd``,
+   ``root``, ``mapped``). Keine Ausgabe heißt: niemand gefunden. Ein
+   Fehlercode heißt: Suche nicht möglich; der Kern warnt und macht weiter.
+
 
 Datenlayout im Store
 ====================
@@ -779,10 +787,36 @@ Umziehen und verweigern
 
    Verworfen: ``fuser -m``. Es vergleicht Gerätenummern. Auf OverlayFS haben
    Dateien eine andere als der Mountpunkt, ``fuser`` (psmisc 23.7, busybox)
-   sieht deshalb nur Arbeitsverzeichnisse; mit ``xino=on`` findet psmisc auch
-   die Dateien. Bei einem Bind-Mount meldet es dagegen alle Benutzer des
-   Dateisystems dahinter. Eine eigene Suche in ``/proc`` wäre ein Nachbau mit
-   derselben Lücke zwischen Prüfung und Aushängen.
+   sieht deshalb nur Arbeitsverzeichnisse und laufende Programme; mit
+   ``xino=on`` findet psmisc auch die Dateien. Bei einem Bind-Mount meldet es
+   dagegen alle Benutzer des Dateisystems dahinter.
+
+Vorher nachsehen (``busy=``)
+   ``umount`` sagt nur, *dass* ein Mount belegt ist, und erst beim Aushängen.
+   Dann ist ``preCommit`` schon gelaufen, und Untermounts sind ausgehängt.
+   Deshalb sucht vorher ein Plugin nach Benutzern des Stapels, seiner
+   Untermounts und seiner Generation. Findet es welche, nennt stst sie und
+   bricht ab. Das gilt für jedes Aushängen, auch ohne Commit.
+
+   Die Vorprüfung ersetzt das Verfahren mit der Hilfsstelle nicht: Jede Suche
+   hat eine Lücke bis zum Aushängen, ``umount`` behält das letzte Wort.
+   Übersieht sie jemanden oder ist sie nicht möglich, entscheidet es allein,
+   ebenso bei ``busy=none``.
+
+   ``proc`` (Default) sucht in ``/proc`` über die Mount-ID: ``fdinfo`` nennt
+   sie (``mnt_id``), sie steht im ersten Feld von ``mountinfo``. Für ``cwd``,
+   ``root`` und eingeblendete Dateien (auch laufende Programme) genügt der Pfad
+   nicht, er passt auch bei verdeckten Mounts und in anderen
+   Mount-Namespaces; das Plugin öffnet sie deshalb über ihren Link in
+   ``/proc``. Nicht gefunden werden gebundene Unix-Sockets, Loop-Devices und
+   Threads mit eigener Tabelle offener Dateien. Laufzeit des Prototyps unter
+   busybox ash (Kernel 6.18, zwei Kerne): 0,02 s bei 74 Prozessen, 0,19 s bei
+   1075, 0,85 s bei 3075 mit 159 000 offenen Dateien.
+
+   Ein Plugin ``fuser`` gibt es nicht, aus den oben genannten Gründen.
+   Verworfen wurde auch, ``preCommit`` erst an der Hilfsstelle laufen zu
+   lassen: Werkzeuge mit festem Pfad (``emerge --sync``) erreichten den Stapel
+   dann nicht mehr.
 
 Shutdown vor ``localmount``
    ``localmount`` hängt beim Herunterfahren alle Dateisysteme aus und
@@ -871,6 +905,9 @@ fstab
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``squashfs.``  | Liste                                      | –              | weitere Argumente für ``mksquashfs``         |
 | ``opts``       |                                            |                |                                              |
++----------------+--------------------------------------------+----------------+----------------------------------------------+
+| ``busy``       | ``proc``, ``none``                         | ``proc``       | Suche nach Benutzern vor dem Aushängen       |
+|                |                                            |                | (siehe `Konsistenz beim Commit`_)            |
 +----------------+--------------------------------------------+----------------+----------------------------------------------+
 | ``hookdir``    | Pfad                                       | ``/etc/stst/`` | Verzeichnis der Datei-Hooks (siehe `Hooks`_) |
 |                |                                            | ``hooks``      |                                              |
@@ -1107,9 +1144,11 @@ bleibt so klein genug für ein Review.
 Reihenfolge beim Aushängen:
 
 #. ``preUmount``.
+#. Prüfung: Ist noch ein stst-Stapel darunter gemountet, ist (für einen
+   Commit) die gemountete Generation nicht ``current``, oder benutzt jemand den
+   Stapel (``busy=``)? Dann Abbruch; außer durch ``preUmount`` ist nichts
+   verändert. ``preUmount`` läuft vorher, damit es Dienste anhalten kann.
 #. ``preDiscard``, falls Änderungen verworfen werden.
-#. Prüfung: Ist noch ein stst-Stapel darunter gemountet, oder ist (für einen
-   Commit) die gemountete Generation nicht ``current``? Dann Abbruch.
 #. Falls ein Commit verlangt ist: ``preCommit``, dann die Hilfsstelle anlegen.
 #. Andere Dateisysteme unter dem Stapel aushängen, dann das Overlay. Ist
    etwas davon belegt: Abbruch; der Stapel bleibt mit seinen Änderungen
@@ -1181,7 +1220,8 @@ sie dort eine andere Gerätenummer melden als ihr Verzeichnis (gemessen mit
 4.6.1, Kernel 6.18).
 
 Beim Commit hängt stst sie am Mountpunkt aus, bevor der Bau beginnt. Ist eines
-belegt, wird nichts committet; schon ausgehängte bleiben ausgehängt.
+belegt, wird nichts committet. In der Regel zeigt das schon die Vorprüfung;
+sonst bleiben schon ausgehängte ausgehängt.
 
 Ein anderer stst-Stapel darunter wird nicht ausgehängt: Er folgt eigenen
 Regeln, und ein ``stst discard`` außen könnte innen einen Commit auslösen.
@@ -2138,6 +2178,7 @@ Repository-Struktur
            upper/persist.sh
            ptr/symlink.sh
            ptr/file.sh
+           busy/proc.sh          Suche nach Benutzern eines Stapels
            delta.sh              Deltas: Checkpoint (SquashFS), Fold per rsync
            root.sh               stst-init, Fold beim Boot, Checkpoint des Root-Stapels
            fsck.sh, fsck/        Prüfung des Root-Dateisystems vor dem Aufbau
@@ -2359,41 +2400,21 @@ andere Dateisysteme gemountet sind.
 Offene Punkte und zu verifizierende Annahmen
 ============================================
 
-Belegungsprüfung als Plugin
----------------------------
+Belegung: was bleibt
+--------------------
 
-Idee des Architekten, nicht entschieden: den Belegungstest als Strategie in
-ein Plugin auslagern. Anlass sind zwei Folgen der jetzigen Reihenfolge:
-
-* ``preCommit`` läuft, bevor sich zeigt, ob der Stapel belegt ist. Nach
-  einem Abbruch bleiben die Änderungen des Hooks im Stapel.
-* Sind Untermounts schon ausgehängt und der Stapel selbst ist belegt,
-  bleiben sie ausgehängt.
-
-Befunde:
-
-* ``umount`` sagt nur, *dass* ein Mount belegt ist, und erst beim Aushängen.
-  Es muss das letzte Wort behalten: Jede Suche davor hat eine Lücke bis zum
-  Aushängen.
-* Eine genaue Suche ist möglich. ``/proc/<PID>/fdinfo/<FD>`` nennt die
-  Mount-ID (``mnt_id``), die mit dem ersten Feld in ``mountinfo``
-  übereinstimmt; für ``cwd``, ``root``, ``exe`` und ``maps`` genügt der Pfad.
-  Ein Prototyp unter busybox ash fand offene Dateien, Arbeitsverzeichnisse
-  und laufende Programme auf OverlayFS, und bei einem Bind-Mount nur dessen
-  eigene Benutzer (0,16 s bei rund 70 Prozessen).
-* ``fuser -m`` (psmisc) taugt nur mit ``xino=on``, bei Bind-Mounts nicht.
-
-Empfehlung zur Diskussion: nicht das Verfahren mit der Hilfsstelle auslagern
-(es ist zugleich Prüfung, Einfrieren und Wahl der Sicht), sondern eine
-Vorprüfung davor, vor ``preUmount`` oder vor ``preCommit``. Sie nennt die
-Benutzer und erspart im Normalfall beide Folgen. Offen: Name der Option,
-Default (``none`` oder die Suche in ``/proc``), Zeitpunkt (vor
-``preUmount`` kann ein Hook die Dienste noch nicht angehalten haben), und ob
-sich eine neue Plugin-Art für zwei bis drei Implementierungen lohnt.
-
-Alternative ohne Plugin: ``preCommit`` erst an der Hilfsstelle laufen lassen,
-wie ``postCommit``, aber beschreibbar. Nachteil: Werkzeuge mit festem Pfad
-(``emerge --sync``) erreichen den Stapel dann nicht mehr.
+* **Die alte Generation ist nach dem Commit belegt.** Betritt jemand den
+  Mountpunkt während des Baus, gelingt der Commit, aber das Aushängen der
+  alten Generation scheitert. Der Stapel wird dann nicht wieder eingehängt:
+  Sichtbar bleibt die alte Generation, nur lesbar. Die Vorprüfung kann das
+  nicht abfangen, sie läuft vor dem Bau.
+* **Andere Mount-Namespaces.** Ein Prozess mit eigener Kopie des Mounts
+  (``unshare -m``, Container) hält den Stapel nicht belegt und kann während
+  des Baus schreiben; die Datei landete im Versuch in der Generation.
+* **Übersieht die Suche einen Benutzer**, gilt die alte Folge: Änderungen aus
+  ``preCommit`` bleiben im Stapel, schon ausgehängte Untermounts bleiben
+  ausgehängt. Sie ließen sich aus einer Kopie (``mount --rbind``) zurückholen;
+  zurückgestellt, um den Kern schlank zu halten.
 
 Kern oder Hook
 --------------

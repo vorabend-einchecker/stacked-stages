@@ -297,9 +297,10 @@ output goes to a terminal, e.g. the console at shutdown (option
    [=========================================-      ] 41321/52130  79%
     *   Building generation 00004 ...                                    [ ok ]
 
-A commit is refused while the stack is in use, e.g. by an open file. While the
-generation is built, the mount point shows the old one, read-only. By default only one generation is kept (``keep=1``); the
-previous one is removed once the new one is validated.
+A commit is refused while the stack is in use, e.g. by an open file; stst names
+the processes. While the generation is built, the mount point shows the old one,
+read-only. By default only one generation is kept (``keep=1``); the previous one
+is removed once the new one is validated.
 
 
 Turning an experiment into configuration
@@ -310,7 +311,7 @@ by hand that works, as configuration. It only prints; redirect the
 output where it belongs::
 
    # stst export-as fstab kernel-src
-   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=stacked,commit=shutdown,commit.fs=one,keep=1,gc=auto,validate=build,onerror=ro,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
+   /var/lib/stst/kernel-src /usr/src stst name=kernel-src,store=squashfs,upper=tmpfs,upper.opts=mode=0755,mode=stacked,commit=shutdown,commit.fs=one,keep=1,gc=auto,validate=build,onerror=ro,busy=proc,hookdir=/etc/stst/hooks,ptr=symlink,squashfs.comp=xz,squashfs.opts=,delta.format=squashfs,fold.checksum=auto,ovl.opts=redirect_dir=off|metacopy=off|index=off,signal.owner=root,noauto 0 0
 
    # stst export-as confd kernel-src >/etc/conf.d/stst.kernel-src
    # cat /etc/conf.d/stst.kernel-src
@@ -397,7 +398,7 @@ Mounting
    ``preMount``, the stack is mounted, then one of ``postMount``,
    ``onDegraded`` (only the read-only generation) and ``onMountFail``.
 Unmounting
-   ``preUmount``; ``preDiscard``, if changes are thrown away; with a requested
+   ``preUmount``; stst refuses if the stack is in use; ``preDiscard``, if changes are thrown away; with a requested
    commit ``preCommit``, the commit and ``postCommit``; the stack is
    unmounted, ``postUmount``.
 ``stst commit`` and ``stst discard``
@@ -449,8 +450,7 @@ their names. After ``stst commit`` and ``stst discard``, only those in
   ``cross``, use ``--force`` to commit them.
 * With ``cross``, a ``preUmount`` hook must not unmount them.
 * Another stst stack below is not unmounted; stst refuses to go on and names the
-  command. Its changes are yours to commit or discard, also in ``preUmount`` or
-  ``preDiscard``.
+  command. Its changes are yours to commit or discard, also in ``preUmount``.
 
 
 Options
@@ -483,6 +483,10 @@ Options
 +--------------------+------------------------------------------------------+
 | ``onerror``        | ``ro`` (default: read-only stack with a warning) or  |
 |                    | ``fail``                                             |
++--------------------+------------------------------------------------------+
+| ``busy``           | look for users of the stack before unmounting it:    |
+|                    | ``proc`` (default) or ``none`` (only ``umount``      |
+|                    | tells)                                               |
 +--------------------+------------------------------------------------------+
 | ``lower``          | where the generation is mounted (default: the mount  |
 |                    | point itself)                                        |
@@ -538,10 +542,18 @@ The stack is mounted read-only only
    pointers and generations; nothing is changed automatically.
 
 "is in use"
-   A process uses the stack: an open file, a running program or a working
-   directory. Stop it and try again; nothing is committed or lost.
-   ``fuser -vm /usr/src`` (package ``psmisc``) helps to find it, but sees open
-   files on OverlayFS only with ``xino=on`` in ``ovl.opts``.
+   A process uses the stack. stst names it and how: an open file (``file``), a
+   working directory (``cwd``), a root (``root``) or a running program or
+   library (``mapped``). Stop it, e.g. in a ``preUmount`` hook, and try again;
+   nothing is committed or lost::
+
+      * Checking /usr/src for users ...
+      * /usr/src is in use
+        [ !! ]
+      *   process 8777 (bash): cwd
+
+   If only ``umount`` complains, the search has missed the user: a unix socket
+   or a loop device in the stack, or a process that has just come.
 
 "The overlay ... is not mounted, but the upper stage holds changes"
    See the warning in `Unmounting`_.

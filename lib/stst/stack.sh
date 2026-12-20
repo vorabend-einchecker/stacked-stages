@@ -26,6 +26,7 @@ stackSetup() {
 	storePlugin=${STST_STORE:-}
 	upperPlugin=${STST_UPPER:-$ststDef_upper}
 	ptrPlugin=${STST_PTR:-$ststDef_ptr}
+	busyPlugin=${STST_BUSY:-$ststDef_busy}
 
 	local v
 	for v in "$stackName" "$stackStore" "$stackTarget" "$storePlugin"; do
@@ -90,6 +91,11 @@ stackSetup() {
 		return 1
 		;;
 	esac
+	if [ "$busyPlugin" != none ] &&
+		! { coreIsName "$busyPlugin" && [ -r "$STST_LIBDIR/busy/$busyPlugin.sh" ]; }; then
+		eerror "Invalid busy value: '$busyPlugin' (none or a plugin, e.g. proc)"
+		return 1
+	fi
 	case ${STST_DELTA_FORMAT:-$ststDef_delta_format} in
 	squashfs) ;;
 	*)
@@ -572,6 +578,41 @@ stackBelowUmount() {
 	done
 }
 
+# stackUsers: refuse if somebody uses the stack, the mounts below it or its
+# generation, and tell who. This is a look ahead (option busy): it spares the
+# hooks and the mounts below the stack a vain attempt. Whom it misses, or who
+# comes later, umount finds (see below).
+stackUsers() {
+	local users found pid how name
+	[ "$busyPlugin" != none ] || return 0
+	ebegin "Checking $stackTarget for users"
+	users=$(busyCall users "$stackTarget" "$stackLower") || {
+		ewend 1 "Cannot search for users, leaving it to umount"
+		return 0
+	}
+	# Without processes that have ended meanwhile, like the helpers of the
+	# search itself if stst was called from within the stack.
+	found=$(printf '%s\n' "$users" | while read -r pid how; do
+		if [ -z "$pid" ] || [ ! -d "/proc/$pid" ]; then
+			continue
+		fi
+		name=
+		read -r name 2>/dev/null <"/proc/$pid/comm"
+		echo "process $pid (${name:-?}): $how"
+	done)
+	if [ -z "$found" ]; then
+		eend 0
+		return
+	fi
+	eend 1 "$stackTarget is in use"
+	while read -r how; do
+		eerror "  $how"
+	done <<EOT
+$found
+EOT
+	return 1
+}
+
 # --- The view of a commit -------------------------------------------------
 #
 # A commit must not start while somebody uses the stack: open files would
@@ -760,19 +801,20 @@ stackDownSteps() {
 		return 1
 	fi
 
-	if [ -z "$due" ] && stackChanged; then
-		stackHooks preDiscard
-	fi
 	stackBelowStacks || return 1
-
 	if [ -n "$due" ]; then
 		gen=$(corePtrGet current) || gen=
 		if [ "$stackGenOld" != "$gen" ]; then
 			eerror "Mounted generation $stackGenOld is not current (${gen:-none}), refusing to commit"
 			return 1
 		fi
+	fi
+	stackUsers || return 1
+
+	if [ -n "$due" ]; then
 		stackCommitSteps "${2:-}" || return 1
 	else
+		! stackChanged || stackHooks preDiscard
 		stackBelowUmount || return 1
 		! stackChanged || stackDiscarded=yes
 		if stackOverlayGen >/dev/null; then
