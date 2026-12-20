@@ -167,6 +167,16 @@ Reboot and look::
 Expected: The stack is mounted, and the last command fails: the real root file
 system is read-only.
 
+Is there enough room in it? ::
+
+   df -h /.stst-mnt/lower /.stst-mnt/rw
+
+Every commit needs free space in ``lower``, for the compressed checkpoint and the
+changed files at the same time. With twice the total size of ``rw`` free, you are
+on the safe side even if the upper stage is full. For the test `A full upper
+stage`_ below, a little more than the total size of ``rw`` is enough: it writes
+zeros, and their checkpoint is tiny.
+
 .. important::
 
    The way back: ``stst.mode=maint`` boots directly on the root file system, for
@@ -236,9 +246,12 @@ Then, without ``bs=``: with large blocks, ``dd`` may leave some space free::
 
    dd if=/dev/zero of=/fill
    df /
+
+Expected: no space available. Then::
+
    reboot
 
-Expected: ``df`` shows no space available. The system comes up with all
+Expected: The system comes up with all
 services. OpenRC could not save its dependency cache completely; the hook
 ``50-openrc-deptree`` has noticed that and removed the damaged file. Other
 files written during the shutdown may be truncated. Afterwards::

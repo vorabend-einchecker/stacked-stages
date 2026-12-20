@@ -168,6 +168,16 @@ Neu starten und nachsehen::
 Erwartet: Der Stapel ist gemountet, und der letzte Befehl scheitert: Das echte
 Root-Dateisystem ist nur lesbar.
 
+Ist darin genug Luft? ::
+
+   df -h /.stst-mnt/lower /.stst-mnt/rw
+
+Jeder Commit braucht freien Platz in ``lower``, für den komprimierten Checkpoint
+und die geänderten Dateien gleichzeitig. Ist dort doppelt so viel frei, wie
+``rw`` insgesamt groß ist, reicht es auch bei vollem Upper sicher. Für den Test
+`Voller Upper`_ weiter unten genügt etwas mehr als die Größe von ``rw``: Er
+schreibt Nullen, und deren Checkpoint ist winzig.
+
 .. important::
 
    Der Weg zurück: ``stst.mode=maint`` startet direkt auf dem Root-Dateisystem,
@@ -238,9 +248,12 @@ Dann, ohne ``bs=``: Mit großen Blöcken lässt ``dd`` manchmal etwas Platz frei
 
    dd if=/dev/zero of=/fill
    df /
+
+Erwartet: 0 freier Platz. Dann::
+
    reboot
 
-Erwartet: ``df`` zeigt 0 freien Platz. Das System startet mit allen Diensten.
+Erwartet: Das System startet mit allen Diensten.
 OpenRC konnte seinen Abhängigkeits-Cache nicht vollständig sichern; der Hook
 ``50-openrc-deptree`` hat das bemerkt und die beschädigte Datei gelöscht.
 Andere Dateien, die beim Shutdown geschrieben wurden, können abgeschnitten
