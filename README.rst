@@ -60,7 +60,7 @@ Repository layout
 
 ::
 
-   doc/          user guides and design document
+   doc/          user guides, demo and design document
    openrc/       OpenRC services
    sbin/stst     multicall frontend: stst, mount.stst, umount.stst, stst-init
    lib/stst/     core library and plugins (store/, upper/, ptr/, fsck/)
@@ -104,6 +104,10 @@ signal files and options.
 
 The root file system as a stack (``init=/sbin/stst-init``) is described
 in `doc/rootfs.rst <doc/rootfs.rst>`_.
+
+To try it all out step by step, from a small stack to throw away to pulling
+the plug: `doc/demo_en.rst <doc/demo_en.rst>`_ (auf Deutsch:
+`doc/demo_de.rst <doc/demo_de.rst>`_).
 
 Running the tests
 =================

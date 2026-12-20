@@ -2447,12 +2447,19 @@ Knapp, prägnant, mit Beispielen; alle Betriebsarten gleichwertig. Es fehlen:
 Feldtest
 --------
 
-* Alles seit der Einführung der Hooks (Hooks, ``commit.fs``, Commit über die
-  Hilfsstelle, Inhaltsvergleich im Fold, Signaldateien) ist auf echter
-  Hardware noch nicht gelaufen.
+Bestanden am 20.12.2026 auf dem RPi Zero 2 (Alpine, Root auf LVM mit f2fs):
+Hooks, ``commit.fs``, Commit über die Hilfsstelle, Inhaltsvergleich im Fold,
+Signaldateien, voller Upper. Die Tests stehen als Rundgang in ``demo_de.rst``.
+
+Noch offen, vom Architekten vorerst verschoben:
+
+* Stromausfälle mit diesem Stand, auch während ``stst commit`` eines Stapels.
+  Der Stand davor hat sie auf dem RPi bestanden, der jetzige bisher nur in der
+  CI (virtuelle Maschine, nur Root-Stapel).
 * Falsche Uhr: ``swclock`` nach einem Stromausfall mit alter Zeit, Verhalten
   von ``rsync`` und ``chronyd`` (``makestep``).
 * Root-Stapel unter Gentoo.
+* Betrieb über ein VPN.
 
 Geplant
 -------
