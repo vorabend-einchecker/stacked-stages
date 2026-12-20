@@ -10,4 +10,6 @@ commit`` and ``stst discard``, which unmount the stack and mount it again,
 ``50-fstab`` mounts the file systems again that belong below the stack
 according to ``/etc/fstab``, after ``commit`` and ``discard`` only.
 
+Access: the stack at ``$STST_TARGET``, read and write.
+
 See ``../README.rst`` for the environment and the order of all hooks.

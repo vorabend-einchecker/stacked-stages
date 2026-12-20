@@ -44,7 +44,7 @@ configInternal="$configInternal STST_FSTAB STST_MOUNTINFO STST_VERSION STST_SHEL
 configInternal="$configInternal STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS"
 configInternal="$configInternal STST_FSTAB_OPTS STST_MANAGED_BY STST_DEFINED_BY"
 configInternal="$configInternal STST_HOOK STST_ACTION STST_GEN STST_GEN_FILE STST_GEN_OLD"
-configInternal="$configInternal STST_RESULT STST_DISCARDED STST_RUNSIZE STST_RUN"
+configInternal="$configInternal STST_RESULT STST_DISCARDED STST_VIEW STST_RUNSIZE STST_RUN"
 configInternal="$configInternal STST_STOREDIR STST_SOURCE_SPEC"
 
 # configIsStackName <name>

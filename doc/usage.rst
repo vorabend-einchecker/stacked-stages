@@ -51,11 +51,10 @@ This installs ``/sbin/stst`` with the helpers ``mount.stst``,
 ``umount.stst`` and ``stst-init``, the library in ``/usr/lib/stst``, the
 init scripts ``/etc/init.d/stst``, ``/etc/init.d/stst-shutdown`` and
 ``/etc/init.d/stst-checkpoint``, the directories for hooks in
-``/etc/stst/hooks`` (see `Hooks`_), and the empty directory ``/.stst-mnt`` for the root stack. stst
-needs the kernel modules ``loop``, ``squashfs``
-and ``overlay`` and the tools ``mksquashfs``/``unsquashfs``
-(package ``squashfs-tools``) and ``fuser``; committing the root stack also
-needs ``rsync``.
+``/etc/stst/hooks`` (see `Hooks`_), and the empty directory ``/.stst-mnt``
+for the root stack. stst needs the kernel modules ``loop``, ``squashfs`` and
+``overlay`` and the tools ``mksquashfs``/``unsquashfs`` (package
+``squashfs-tools``); committing the root stack also needs ``rsync``.
 
 
 Sources and the store location
@@ -298,8 +297,8 @@ output goes to a terminal, e.g. the console at shutdown (option
    [=========================================-      ] 41321/52130  79%
     *   Building generation 00004 ...                                    [ ok ]
 
-A commit is refused while the stack is in use (checked with
-``fuser -m``). By default only one generation is kept (``keep=1``); the
+A commit is refused while the stack is in use, e.g. by an open file. While the
+generation is built, the mount point shows the old one, read-only. By default only one generation is kept (``keep=1``); the
 previous one is removed once the new one is validated.
 
 
@@ -405,6 +404,10 @@ Unmounting
    Unmounting, then mounting, with all these hooks.
 The root stack
    Only ``preCheckpoint``, at shutdown.
+
+Use the variables from the environment for the content of a stack:
+``$STST_TARGET``, but ``$STST_VIEW`` in ``postCommit``, where the stack has
+already left its mount point.
 
 A hook cannot stop anything; if it fails, there is a warning. stst itself may
 still refuse to go on, e.g. because the stack is in use. The stack then stays
@@ -534,9 +537,11 @@ The stack is mounted read-only only
    The store has no usable ``current`` pointer. ``stst info`` lists
    pointers and generations; nothing is changed automatically.
 
-"is in use, refusing to commit"
-   A process uses the stack (see ``fuser -vm /usr/src``). Stop it and
-   try again.
+"is in use"
+   A process uses the stack: an open file, a running program or a working
+   directory. Stop it and try again; nothing is committed or lost.
+   ``fuser -vm /usr/src`` (package ``psmisc``) helps to find it, but sees open
+   files on OverlayFS only with ``xino=on`` in ``ovl.opts``.
 
 "The overlay ... is not mounted, but the upper stage holds changes"
    See the warning in `Unmounting`_.
