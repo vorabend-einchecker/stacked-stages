@@ -29,10 +29,13 @@ description="Unmount the stacks at shutdown, with commit according to their sett
 # need localmount: OpenRC does not stop a service that a service of the
 # shutdown runlevel needs. So localmount leaves the stacks and their stores
 # mounted until here; mount-ro takes care of the file systems afterwards.
+# want swap: for the same reason, swap stays on. Otherwise swapped-out upper
+# stages would be read back into RAM, and mksquashfs may find none left.
 # before stst-checkpoint: a store on / has to be written before the
 # checkpoint of the root stack.
 depend() {
 	need localmount
+	want swap
 	after killprocs savecache
 	before mount-ro stst-checkpoint
 }
@@ -88,5 +91,8 @@ start() {
 		stackSetup && stackUmount || rc=1
 	done
 	eoutdent
+	# stst-checkpoint comes later and still needs the swap.
+	[ -e "${STST_ETC:-/etc}/runlevels/shutdown/stst-checkpoint" ] ||
+		stackSwapFilesStop
 	return $rc
 }

@@ -300,6 +300,25 @@ for rtLeft in part checksum; do
 	fi
 done
 
+# The checkpoint is the last to need the swap: files are switched off after
+# it, here also after a failed one.
+rtScript="STST_ETC=/tmp/etc; STST_SWAPS=/tmp/swaps; export STST_ETC STST_SWAPS; mkdir -p /tmp/etc/init.d
+printf '/x\\tfile\\t9\\t0\\t-1\\n' >/tmp/swaps
+printf '#!/bin/sh\\nls /.stst-mnt/lower/.stst-delta.* >/results/swapstop; echo \"\$*\" >>/results/swapstop\\n' >/tmp/etc/init.d/swap
+chmod +x /tmp/etc/init.d/swap"
+rtSwap=$rtScript
+rtScript="$rtSwap; echo x >/etc/x; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+	assertEq 'checkpoint=0' "$(cat "$rtRes/checkpoint")" "swap file: service"
+	assertEq '/.stst-mnt/lower/.stst-delta.00001 --quiet --nodeps stop' \
+		"$(tr '\n' ' ' <"$rtRes/swapstop" | sed 's/ $//')" "swap file: stopped after the delta"
+fi
+rtScript="$rtSwap; echo x >/etc/x; umount -l /.stst-mnt/rw; $rtCheckpoint"
+if rtBoot 'stst.root=store=plain,commit=shutdown'; then
+	assertEq 'checkpoint=1' "$(cat "$rtRes/checkpoint")" "swap file: failure is passed on"
+	grep -q nodeps "$rtRes/swapstop" || testFail "swap file: not stopped after a failed checkpoint"
+fi
+
 # If localmount has unmounted the upper at shutdown, the checkpoint reports
 # it instead of writing an empty delta.
 rtScript="echo x >/etc/x; umount -l /.stst-mnt/rw; $rtCheckpoint"

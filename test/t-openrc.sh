@@ -154,4 +154,30 @@ esac
 assertEq 00005 "$(orInfo current)" "stst-shutdown committed the stack managed by OpenRC"
 assertEq gen/00002.sqfs "$(readlink "$orBase/mstore/current")" "stst-shutdown committed"
 
+# Swap files are switched off by the last stst service, and only files.
+STST_ETC=$orBase/etc
+STST_SWAPS=$orBase/swaps
+mkdir -p "$STST_ETC/init.d" "$STST_ETC/runlevels/shutdown"
+printf '#!/bin/sh\necho "$*" >>"%s/swapcalls"\n' "$orBase" >"$STST_ETC/init.d/swap"
+chmod +x "$STST_ETC/init.d/swap"
+
+# orSwap <type>: shut down with an active swap of this type, print the calls
+orSwap() {
+	printf 'Filename\tType\tSize\tUsed\tPriority\n/x\t%s\t9\t0\t-1\n' "$1" >"$STST_SWAPS"
+	: >"$orBase/swapcalls"
+	shutdown YES >/dev/null 2>&1 || testFail "stst-shutdown with swap ($1)"
+	cat "$orBase/swapcalls"
+}
+assertEq '--quiet --nodeps stop' "$(orSwap file)" "swap file, stst-shutdown is the last service"
+assertEq '' "$(orSwap partition)" "swap partition left alone"
+: >"$STST_ETC/runlevels/shutdown/stst-checkpoint"
+assertEq '' "$(orSwap file)" "swap file, stst-checkpoint comes later"
+rm "$STST_ETC/runlevels/shutdown/stst-checkpoint" "$STST_ETC/init.d/swap"
+assertEq '' "$(orSwap file)" "swap file without the service swap"
+
+for orDep in stst-shutdown stst-checkpoint; do
+	grep -q '^	want swap$' "$TEST_TOPDIR/openrc/$orDep.initd" ||
+		testFail "$orDep: swap would be stopped before it"
+done
+
 testDone
