@@ -53,4 +53,48 @@ assertEq 00001 "$(storeCall genList)" "genRemove"
 # Building from a non-directory fails.
 assertStatus 1 "genBuild without view" storeCall genBuild "$sqView/doesnotexist" 00004
 
+# mksquashfs fails, e.g. killed (OOM): one second try with less memory. The replacement
+# in $sqBin fails as told by $sqFail, for as many calls as $sqTimes says.
+sqBin=$(testTmpDir)
+sqReal=$(command -v mksquashfs)
+cat >"$sqBin/mksquashfs" <<EOT
+#!/bin/sh
+[ "\$1" != -help-all ] || exec "$sqReal" "\$@"
+echo "\$*" >>"$sqBin/calls"
+if [ "\$(wc -l <"$sqBin/calls")" -le "\$(cat "$sqBin/times")" ]; then
+	echo partial >"\$2"
+	\$(cat "$sqBin/fail")
+fi
+exec "$sqReal" "\$@"
+EOT
+chmod +x "$sqBin/mksquashfs"
+
+# sqTry <times> <failure>: build generation 00009, print the exit code and
+# the number of calls
+sqTry() {
+	printf '%s\n' "$1" >"$sqBin/times"
+	printf '%s\n' "$2" >"$sqBin/fail"
+	: >"$sqBin/calls"
+	(
+		PATH=$sqBin:$PATH
+		storeCall genBuild "$sqView" 00009
+	) >/dev/null 2>&1
+	echo "$? $(wc -l <"$sqBin/calls" | tr -d ' ')"
+}
+# shellcheck disable=SC2016 # evaluated by the script
+printf '#!/bin/sh\nkill -KILL $PPID\nsleep 5\n' >"$sqBin/killparent"
+chmod +x "$sqBin/killparent"
+sqKill=$sqBin/killparent
+assertEq "0 2" "$(sqTry 1 "$sqKill")" "killed once: second try"
+grep -q -e '-processors 1 .*-mem 16M' "$sqBin/calls" || testFail "second try without less memory"
+head -n 1 "$sqBin/calls" | grep -q -e '-mem' && testFail "first try with less memory"
+storeCall genSeal 00009 >/dev/null 2>&1 || testFail "image of the second try"
+assertEq "one" "$(testGenCat 00009 file)" "content of the second try"
+storeCall genRemove 00009
+assertEq "1 2" "$(sqTry 2 "$sqKill")" "killed twice: no third try"
+assertEq "0 2" "$(sqTry 1 'exit 1')" "failed: second try"
+assertEq "1 2" "$(sqTry 2 'exit 1')" "failed twice: no third try"
+assertEq "1 1" "$(sqTry 1 'exit 130')" "interrupted: no second try"
+storeCall genRemovePart 00009
+
 testDone

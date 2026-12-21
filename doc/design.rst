@@ -1524,7 +1524,7 @@ Verworfen:
   es, gehen Änderungen verloren.
 * ``mksquashfs`` mit wenig Speicher (``-processors 1 -mem 16M``) *statt* Swap:
   Einen Upper, der nicht in den RAM passt, rettet das nicht. Als Ergänzung
-  siehe `Einzelfragen`_.
+  siehe `mksquashfs mit wenig Speicher`_.
 * ``swapoff -a`` statt des Dienstes: OpenRC kennt dann den Zustand von
   ``swap`` nicht, und Anpassungen in ``/etc/conf.d/swap`` wirken nicht.
 * Swap auch bei Partitionen stoppen: ohne Nutzen, bei großem Upper langsam und
@@ -1553,6 +1553,45 @@ Verworfen:
   Eine Schicht unter einem gemounteten Overlay zu ändern, ist laut
   Kernel-Dokumentation undefiniert. Nach einem Update liefen neue Programme
   neben alten. Ein hängender Shutdown wiegt schwerer als ein Journal-Replay.
+
+mksquashfs mit wenig Speicher
+-----------------------------
+
+Scheitert ``mksquashfs``, folgt ein zweiter Versuch mit ``-processors 1
+-single-reader -mem 16M`` (``coreMksquashfs``), für Generationen und Deltas.
+Grundsatz: Ein langsamer Commit ist besser als verlorene Änderungen. Er hilft
+in zwei Fällen:
+
+* **OOM-Killer** (Exit-Code 137). Gemessen mit Alpines ``mksquashfs`` 4.7.5 und
+  ``xz`` in einer Speicher-Cgroup von 214 MB ohne Swap; der tmpfs zählt mit,
+  der erste Aufruf mit vier Threads und ``-mem 53M`` wie auf einem System mit
+  256 MB und vier Kernen:
+
+  +------------------+--------------------------+--------------------------+
+  | Upper            | Standard                 | sparsam                  |
+  +==================+==========================+==========================+
+  | 175 MB           | 3 von 3, 17 s            | 3 von 3, 25 s            |
+  +------------------+--------------------------+--------------------------+
+  | 185 MB           | 0 von 3                  | 3 von 3, 26 s            |
+  +------------------+--------------------------+--------------------------+
+  | 195 MB           | 0 von 3                  | 0 von 3                  |
+  +------------------+--------------------------+--------------------------+
+
+  Der Gewinn ist also schmal; bei mehr hilft nur Swap. Gemessen auf zwei
+  Kernen, auf vier ist der Abstand in der Zeit vermutlich größer.
+* **Zu kleine Caches** (Exit-Code 1). ``mksquashfs`` nimmt ein Viertel des RAM.
+  Version 4.7 verlangt für ihre acht Leser je nach Blockgröße mehr: 64 MB bei
+  ``-b 512K``, 128 MB bei ``-b 1M``. ``squashfs.opts=-b|1M`` scheitert deshalb
+  auf 512 MB RAM immer, auch ohne Speichermangel. Mit ``-single-reader``
+  genügen 16 MB.
+
+Der zweite Versuch folgt auf jeden Fehler außer einem Abbruch durch ein anderes
+Signal (Strg-C). Die Ursache aus den Meldungen von ``mksquashfs`` zu lesen, wäre
+zerbrechlich; ist der Datenträger voll, scheitert er eben zweimal. Von Anfang
+an sparsam aufzurufen, kostete bei jedem Commit Zeit.
+
+Grenze: Der OOM-Killer kann statt ``mksquashfs`` auch die Shell des Dienstes
+treffen. Dann gibt es keinen zweiten Versuch.
 
 Konsole
 -------
@@ -2627,11 +2666,6 @@ Einzelfragen
   ``fuser -k``. Für den Checkpoint müssen sie gemountet bleiben; dafür
   sorgt ``need localmount`` in ``stst-checkpoint`` (siehe `Dienste im
   Shutdown-Runlevel`_).
-* Checkpoint mit weniger Speicher, für Systeme ohne Swap: ``mksquashfs
-  -processors 1 -mem 16M`` schrieb bei 214 MB RAM und einem Upper von 150 MB
-  das Delta in 3 von 3 Läufen; mit den Standardwerten beendete es der
-  OOM-Killer. Fest einbauen, als Option, oder nur als zweiter Versuch? Offen
-  ist auch, wie viel langsamer es auf dem RPi (vier Kerne) wird.
 * busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
   der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
   weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper

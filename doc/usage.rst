@@ -313,6 +313,12 @@ Example session::
    leftovers
    # stst commit kernel-src
 
+If mksquashfs fails, e.g. for lack of memory, it is run once more with one
+thread and little memory. That takes longer; the message ``second try with less
+memory`` tells it. If it appears often, add swap or make the upper stage
+smaller. With ``-b 1M`` and little RAM, use a smaller block size or add
+``-single-reader`` (mksquashfs 4.7 and later) to ``squashfs.opts``.
+
 While a generation is built, mksquashfs shows its progress bar if the
 output goes to a terminal, e.g. the console at shutdown (option
 ``progress``: ``auto`` by default, ``on`` or ``off``)::
