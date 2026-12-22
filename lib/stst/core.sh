@@ -464,3 +464,43 @@ coreIsMountType() {
 	top=$(coreTopMount "$1")
 	[ "${top%% *}" = "$2" ]
 }
+
+# --- mksquashfs -----------------------------------------------------------
+
+# coreMksquashfs <source> <image> [<mksquashfs argument>...]
+#
+# Runs mksquashfs. If it fails, it gets a second try with little memory: one
+# compressor thread, one reader, small caches. This is slower, but may save
+# changes that would be lost otherwise. It helps if
+#
+# * the OOM killer ended the first try (exit code 137), or
+# * a quarter of the RAM, the default for the caches, is less than
+#   mksquashfs 4.7 demands for its eight readers. With -b 1M these are
+#   128 MB: it always fails with 512 MB of RAM.
+#
+# Other causes (no space) only fail twice. Interrupted by another signal, e.g.
+# with Ctrl-C, there is no second try.
+#
+# Arguments of the caller come last and win, also -processors and -mem.
+coreMksquashfs() {
+	local src dst rc reader
+	src=$1
+	dst=$2
+	shift 2
+	mksquashfs "$src" "$dst" "$@"
+	rc=$?
+	case $rc in
+	0) return 0 ;;
+	137) ewarn "mksquashfs was killed, probably out of memory; second try with less memory" ;;
+	*)
+		[ $rc -lt 128 ] || return $rc
+		ewarn "mksquashfs failed (exit code $rc); second try with less memory"
+		;;
+	esac
+	rm -f "$dst"
+	# Since 4.7; older versions have few readers anyway.
+	reader=
+	mksquashfs -help-all 2>&1 | grep -q -e '-single-reader' && reader=-single-reader
+	# shellcheck disable=SC2086 # empty or one word
+	mksquashfs "$src" "$dst" -processors 1 $reader -mem 16M "$@"
+}

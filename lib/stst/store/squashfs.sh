@@ -81,14 +81,14 @@ store_squashfs_genBuild() {
 	# The option lists are split into argument words on purpose.
 	if coreProgressWanted; then
 		# shellcheck disable=SC2046
-		mksquashfs "$1" "$part" -noappend $(store_squashfs_quietOpt) \
+		coreMksquashfs "$1" "$part" -noappend $(store_squashfs_quietOpt) \
 			-comp "${STST_SQUASHFS_COMP:-$ststDef_squashfs_comp}" \
 			$(coreListWords "$(coreOptValue squashfs.opts)") || return 1
 		# The progress bar ends without a newline.
 		echo
 	else
 		# shellcheck disable=SC2046
-		mksquashfs "$1" "$part" -noappend -no-progress \
+		coreMksquashfs "$1" "$part" -noappend -no-progress \
 			-comp "${STST_SQUASHFS_COMP:-$ststDef_squashfs_comp}" \
 			$(coreListWords "$(coreOptValue squashfs.opts)") >/dev/null ||
 			return 1

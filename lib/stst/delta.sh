@@ -30,9 +30,9 @@ deltaBuild() {
 	comp=$(coreOptValue squashfs.comp)
 	rm -f "$dst"
 	if [ $# -gt 0 ]; then
-		mksquashfs "$src" "$dst" -noappend -no-progress -comp "$comp" -e "$@" >/dev/null
+		coreMksquashfs "$src" "$dst" -noappend -no-progress -comp "$comp" -e "$@" >/dev/null
 	else
-		mksquashfs "$src" "$dst" -noappend -no-progress -comp "$comp" >/dev/null
+		coreMksquashfs "$src" "$dst" -noappend -no-progress -comp "$comp" >/dev/null
 	fi
 }
 
