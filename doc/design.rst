@@ -1446,6 +1446,7 @@ Am Quelltext von OpenRC 0.64.3 und im Versuch (Alpine-Paket) geprüft:
   aus oder schaltet auf read-only. Nebenwirkung: Dienste, die
   ``localmount`` benutzt (``modules``, ``lvm``, ``swclock``), starten
   kurz noch einmal.
+* ``want swap``: aus demselben Grund, siehe `Swap beim Herunterfahren`_.
 
 Verworfen:
 
@@ -1461,6 +1462,97 @@ Verworfen:
 * ``rc_keyword="-shutdown"`` oder ``no_umounts`` in
   ``/etc/conf.d/localmount``: funktioniert, ist aber eine fremde
   Konfigurationsdatei. Fehlt die Zeile, gehen Änderungen still verloren.
+
+Swap beim Herunterfahren
+------------------------
+
+Anlass: Der Upper des Root-Stapels lag teilweise im Swap. OpenRC stoppt den
+Dienst ``swap`` vor dem Shutdown-Runlevel; ``swapoff`` holte den Upper in den
+RAM zurück, er passte gerade noch hinein, und der OOM-Killer beendete
+``mksquashfs``. Die Änderungen der Sitzung waren verloren.
+
+Lösung: ``want swap`` in ``stst-shutdown`` und ``stst-checkpoint``. OpenRC
+stoppt beim Herunterfahren keinen Dienst, den ein noch zu startender mit
+``need`` oder ``want`` braucht. ``want`` statt ``need``, weil es ohne Swap
+nicht scheitert. Nebenwirkung: Ein ``swap``, das in keinem Runlevel steht,
+wird beim Herunterfahren gestartet; ``noauto`` in der ``fstab`` hält den Swap
+dann aus.
+
+Eine Swap-Datei hielte danach ihr Dateisystem für ``mount-ro`` belegt. Der
+letzte stst-Dienst stoppt deshalb ``swap``, aber nur, wenn ``/proc/swaps``
+eine Datei nennt (``stackSwapFilesStop``). Der letzte ist ``stst-checkpoint``,
+oder ``stst-shutdown``, wenn ``stst-checkpoint`` nicht im Shutdown-Runlevel
+steht. ``--nodeps`` ist nötig: Der Aufrufer braucht selbst ``swap``, und
+OpenRC wartete sonst auf ihn, bis nach 60 s die Wartezeit abläuft.
+
+Gemessen in einer virtuellen Maschine (Alpine 3.25, OpenRC 0.64.3, 256 MB RAM,
+davon 214 MB nutzbar; Swap-Partition, wenn nicht anders genannt):
+
++--------------------------------------+-------------------------------------+
+| Fall                                 | Ergebnis                            |
++======================================+=====================================+
+| bisher, Upper 170 MB                 | ``mksquashfs`` beendet, kein Delta  |
++--------------------------------------+-------------------------------------+
+| ``want swap``, Upper 170 MB          | Delta geschrieben und gefaltet      |
++--------------------------------------+-------------------------------------+
+| ``want swap``, Upper 300 MB          | Delta geschrieben                   |
++--------------------------------------+-------------------------------------+
+| Swap-Datei, ohne Stopp               | ``mount-ro`` scheitert, Journal     |
+|                                      | offen                               |
++--------------------------------------+-------------------------------------+
+| Swap-Datei, Stopp nach dem           | sauber ausgehängt; 1 s, ohne        |
+| Checkpoint                           | ``--nodeps`` 61 s                   |
++--------------------------------------+-------------------------------------+
+| ``swapoff`` nach dem Checkpoint,     | OOM-Killer beendet ``swapoff``, das |
+| Upper 300 MB                         | Delta ist sicher                    |
++--------------------------------------+-------------------------------------+
+
+Nicht geprüft: zram, Swap auf LVM oder dm-crypt, Gentoo, RPi.
+
+Falle beim Nachmessen: QEMU ohne KVM bleibt unter Speicherdruck manchmal
+minutenlang in ``clear_highpages_kasan_tagged`` stehen, weil es eine einzelne
+Seite nur mit wenigen Bytes pro Sekunde nullt. Vermutlich eine Eigenheit des
+Emulators bei wiederverwendeten Codeseiten, kein Fehler von ``mksquashfs``.
+
+Verworfen:
+
+* ``use swap``: verhindert den Stopp nicht. OpenRC schaltet den Swap ab und,
+  wenn er in ``boot`` steht, vor dem Checkpoint wieder ein. Das ``swapoff``
+  dazwischen ist gerade die gefährliche Phase.
+* ``stop_pre`` mit ``return 1`` in ``/etc/conf.d/swap``: hält den Swap, meldet
+  aber jedes Mal einen Fehler und ist eine fremde Konfigurationsdatei. Fehlt
+  es, gehen Änderungen verloren.
+* ``mksquashfs`` mit wenig Speicher (``-processors 1 -mem 16M``) *statt* Swap:
+  Einen Upper, der nicht in den RAM passt, rettet das nicht. Als Ergänzung
+  siehe `Einzelfragen`_.
+* ``swapoff -a`` statt des Dienstes: OpenRC kennt dann den Zustand von
+  ``swap`` nicht, und Anpassungen in ``/etc/conf.d/swap`` wirken nicht.
+* Swap auch bei Partitionen stoppen: ohne Nutzen, bei großem Upper langsam und
+  mit OOM-Meldung.
+* Den Upper des Root-Stapels nach dem Versiegeln freigeben, damit ``swapoff``
+  immer gelingt. Das Overlay auf ``/`` benutzt ihn weiter, ebenso OpenRC und
+  Init. Gemessen mit 120 MB im Upper:
+
+  +-----------------------------+----------+----------------------------------+
+  | Methode                     | Speicher | Rest des Shutdowns               |
+  |                             | frei     |                                  |
+  +=============================+==========+==================================+
+  | ``umount /.stst-mnt/rw``    | nein     | normal                           |
+  +-----------------------------+----------+----------------------------------+
+  | Dateien löschen             | nein     | normal; mit ersetztem ``musl``   |
+  |                             |          | und ``busybox`` im Upper         |
+  |                             |          | scheitert ``mount-ro``           |
+  +-----------------------------+----------+----------------------------------+
+  | löschen, ``drop_caches``    | ja       | wie beim Löschen                 |
+  +-----------------------------+----------+----------------------------------+
+  | Dateien auf 0 kürzen        | ja       | mit ersetztem ``musl``: „Exec    |
+  |                             |          | format error“, ``mount-ro``      |
+  |                             |          | läuft nicht mehr                 |
+  +-----------------------------+----------+----------------------------------+
+
+  Eine Schicht unter einem gemounteten Overlay zu ändern, ist laut
+  Kernel-Dokumentation undefiniert. Nach einem Update liefen neue Programme
+  neben alten. Ein hängender Shutdown wiegt schwerer als ein Journal-Replay.
 
 Konsole
 -------
@@ -2535,6 +2627,11 @@ Einzelfragen
   ``fuser -k``. Für den Checkpoint müssen sie gemountet bleiben; dafür
   sorgt ``need localmount`` in ``stst-checkpoint`` (siehe `Dienste im
   Shutdown-Runlevel`_).
+* Checkpoint mit weniger Speicher, für Systeme ohne Swap: ``mksquashfs
+  -processors 1 -mem 16M`` schrieb bei 214 MB RAM und einem Upper von 150 MB
+  das Delta in 3 von 3 Läufen; mit den Standardwerten beendete es der
+  OOM-Killer. Fest einbauen, als Option, oder nur als zweiter Versuch? Offen
+  ist auch, wie viel langsamer es auf dem RPi (vier Kerne) wird.
 * busybox ``mount`` auf Alpine: Ruft sie ``mount.stst`` auf (hängt von
   der Build-Konfiguration ab), reicht sie den Optionsstring unverändert
   weiter, dekodiert sie ``\040``? (busybox 1.36 auf Ubuntu ruft den Helper

@@ -23,8 +23,11 @@ description="Save the changes of the root stack as checkpoint for the fold at th
 
 # need localmount: OpenRC does not stop a service that a service of the
 # shutdown runlevel needs. So localmount leaves /.stst-mnt mounted.
+# want swap: for the same reason, swap stays on. Otherwise a swapped-out
+# upper would be read back into RAM, and mksquashfs may find none left.
 depend() {
 	need localmount
+	want swap
 	after killprocs savecache stst-shutdown
 	before mount-ro
 }
@@ -40,6 +43,7 @@ STST_LIBDIR=${STST_LIBDIR:-/usr/lib/stst}
 . "$STST_LIBDIR/root.sh"
 
 start() {
+	local rc
 	# Fail here: a service that counts as started is skipped at shutdown.
 	if ! yesno "${RC_GOINGDOWN:-no}"; then
 		eerror "Not going down, no checkpoint (stst commit / requests one)"
@@ -48,4 +52,7 @@ start() {
 	ststProg=$RC_SVCNAME
 	coreMsgInit
 	rootCheckpoint
+	rc=$?
+	stackSwapFilesStop
+	return $rc
 }

@@ -40,7 +40,7 @@ configLaterOpts='stages checkpoint fold.max clone'
 
 # Internal variables with the STST_ prefix that are not configuration.
 configInternal='STST_LIBDIR STST_FUNCTIONS STST_FAULT STST_CONFDIR STST_RCCONF'
-configInternal="$configInternal STST_FSTAB STST_MOUNTINFO STST_VERSION STST_SHELL"
+configInternal="$configInternal STST_FSTAB STST_MOUNTINFO STST_SWAPS STST_ETC STST_VERSION STST_SHELL"
 configInternal="$configInternal STST_NAME STST_SOURCE STST_TARGET STST_OPTIONS"
 configInternal="$configInternal STST_FSTAB_OPTS STST_MANAGED_BY STST_DEFINED_BY"
 configInternal="$configInternal STST_HOOK STST_ACTION STST_GEN STST_GEN_FILE STST_GEN_OLD"

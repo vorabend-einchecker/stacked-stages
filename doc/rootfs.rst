@@ -200,8 +200,8 @@ Enable them in ``stst.mode=maint`` (see above)::
    rc-update add stst-shutdown shutdown
    rc-update add stst-checkpoint shutdown
 
-The whole order and the pitfalls are described in ``doc/usage.rst``,
-section "Shutdown".
+The whole order and the pitfalls, also with swap, are described in
+``doc/usage.rst``, section "Shutdown".
 
 
 Checking the root file system

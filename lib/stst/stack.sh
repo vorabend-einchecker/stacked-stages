@@ -1022,3 +1022,24 @@ stackInfo() {
 	stackPrint leftovers "$(storeCall genParts | tr '\n' ' ')"
 	return 0
 }
+
+# stackSwapFilesStop: called by the last stst service at shutdown.
+#
+# "want swap" in these services keeps swap on until the stacks are saved.
+# An active swap file would then keep its file system busy for mount-ro.
+# Swap partitions keep no file system busy and are left alone. Problems are
+# no failure of the caller: everything is saved by now.
+#
+# --nodeps: the caller itself wants swap; without it, OpenRC would wait for
+# the caller, i.e. until a timeout of 60 seconds.
+stackSwapFilesStop() {
+	local svc
+	svc=${STST_ETC:-/etc}/init.d/swap
+	[ -x "$svc" ] || return 0
+	grep -q '[[:space:]]file[[:space:]]' "${STST_SWAPS:-/proc/swaps}" 2>/dev/null ||
+		return 0
+	ebegin "Deactivating swap files"
+	"$svc" --quiet --nodeps stop
+	eend $?
+	return 0
+}

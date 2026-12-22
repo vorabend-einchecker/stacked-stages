@@ -216,6 +216,29 @@ Things to know:
   of ``getty`` cuts it off. With an active root stack, ``stst-init``
   connects init to ``/dev/console``, which is not affected.
 
+Swap
+----
+
+The upper stages are tmpfs and can be swapped out. Both services therefore
+keep swap on until everything is saved. Otherwise OpenRC would switch it off
+early, the upper stages would go back into RAM, and there may be too little
+left for ``mksquashfs``: the changes would be lost. Nothing has to be
+configured. In particular, remove a ``stop_pre`` in ``/etc/conf.d/swap`` that
+keeps swap on.
+
+* Swap partition: stays on until the reboot, which does no harm.
+* Swap file: the last of the two services stops the service ``swap``, so that
+  ``mount-ro`` can unmount the file system with the file. This switches off all
+  swap, also if activated by hand. If the upper stage of ``/`` does not fit into
+  RAM, the kernel ends ``swapoff`` (``Out of memory: Killed process``): the
+  changes are saved, but that file system is not unmounted cleanly. Use a swap
+  partition for such large upper stages.
+* Do not put a swap file on the root file system below a root stack
+  (``/.stst-mnt/lower``): it could not be made read-only again.
+* If swap is listed in ``fstab`` but the service ``swap`` is in no runlevel,
+  the shutdown activates it. Add ``noauto`` to the line to prevent that. With
+  ``noauto``, swap is not activated at boot either.
+
 
 Stacks managed by OpenRC
 ========================
